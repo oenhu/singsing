@@ -3,10 +3,12 @@ import type { Profile } from "../upstream/types";
 import { parseClientEntries } from "./access";
 import {
   COMMON_ROUTING_PORTS,
+  directDnsUpstreams,
   type CnSiteRuleset,
   type DirectDnsType,
   type Ipv6Mode,
   type NonCnDnsStrategy,
+  type OpenWrtDirectDnsUpstream,
   type OpenWrtSettings,
   type RoutingPortMode,
   type UdpPortMode,
@@ -192,6 +194,43 @@ function validateDirectIpTarget(
   }
 }
 
+function validateDirectUpstream(
+  dns: OpenWrtDirectDnsUpstream,
+  label: string,
+  routerLanIps: string[] | undefined,
+  err: (detail: string) => void,
+  warn: (detail: string) => void,
+): void {
+  const server = dns.localServer.trim();
+  const bootstrap = (dns.localBootstrap || "").trim();
+  const encryptedDirect = dns.localType === "tls" || dns.localType === "https";
+
+  if (!DIRECT_DNS_TYPES.includes(dns.localType)) {
+    err(`${label} 协议必须是 ${DIRECT_DNS_TYPES.join(" / ")} 之一`);
+  }
+  if (!server) {
+    err(`必须手动填写${label} 地址（如 223.5.5.5、119.29.29.29 等）`);
+  } else if (isValidIp(server)) {
+    validateDirectIpTarget(label, server, routerLanIps, err);
+  } else if (encryptedDirect && isValidHostname(server)) {
+    if (!bootstrap) {
+      err(`${label}「${server}」为域名时，必须填写 IPv4 或 IPv6 引导解析 DNS IP（避免引导解析循环）`);
+    }
+  } else {
+    err(`${label}「${server}」必须是有效的 IPv4 或 IPv6 地址（不可填域名，避免引导解析循环）`);
+  }
+
+  if (bootstrap) {
+    validateDirectIpTarget(label + " 引导解析 IP", bootstrap, routerLanIps, err);
+  }
+  if (!isValidPort(dns.localPort)) {
+    err(`${label} 端口无效：${dns.localPort}`);
+  }
+  if (encryptedDirect && isValidIp(server) && !dns.localServerName.trim()) {
+    warn(`${label} 使用 ${dns.localType.toUpperCase()} 时建议填写 TLS Server Name（SNI）`);
+  }
+}
+
 /** Validate OpenWrt-specific settings (mandatory direct DNS, loop detection, TUN, routing, mixed, paths). */
 export function validateOpenWrtSettings(settings: OpenWrtSettings): Issue[] {
   const issues: Issue[] = [];
@@ -201,43 +240,15 @@ export function validateOpenWrtSettings(settings: OpenWrtSettings): Issue[] {
     issues.push({ level: "warning", detail, message: `OpenWrt 设置：${detail}`, section: "settings" });
 
   const { dns, tun, paths, mixed, routing } = settings;
-
-  if (!DIRECT_DNS_TYPES.includes(dns.localType)) {
-    err(`直连上游 DNS 协议必须是 ${DIRECT_DNS_TYPES.join(" / ")} 之一`);
+  const upstreams = directDnsUpstreams(dns);
+  if (upstreams.length === 0) {
+    err("必须手动填写直连上游 DNS，至少添加一台服务器");
   }
+  upstreams.forEach((upstream, index) => {
+    validateDirectUpstream(upstream, `直连 DNS ${index + 1}`, settings.routerLanIps, err, warn);
+  });
   if (dns.nonCnStrategy && !NON_CN_DNS_STRATEGIES.includes(dns.nonCnStrategy)) {
     err(`Non-CN DNS 策略无效：${dns.nonCnStrategy}`);
-  }
-
-  const server = dns.localServer.trim();
-  const bootstrap = (dns.localBootstrap || "").trim();
-  const backup = (dns.localBackupServer || "").trim();
-  const encryptedDirect = dns.localType === "tls" || dns.localType === "https";
-
-  if (!server) {
-    err("必须手动填写直连上游 DNS 地址（如 223.5.5.5、119.29.29.29 等），未填写禁止应用与启动");
-  } else if (isValidIp(server)) {
-    validateDirectIpTarget("直连上游 DNS", server, settings.routerLanIps, err);
-  } else if (encryptedDirect && isValidHostname(server)) {
-    if (!bootstrap) {
-      err(`直连上游 DNS「${server}」为域名时，必须填写 IPv4 或 IPv6 引导解析 DNS IP（避免引导解析循环）`);
-    }
-  } else {
-    err(`直连上游 DNS「${server}」必须是有效的 IPv4 或 IPv6 地址（不可填域名，避免引导解析循环）`);
-  }
-
-  if (bootstrap) {
-    validateDirectIpTarget("直连 DNS 引导解析 IP", bootstrap, settings.routerLanIps, err);
-  }
-  if (backup) {
-    validateDirectIpTarget("备用直连 DNS", backup, settings.routerLanIps, err);
-  }
-
-  if (!isValidPort(dns.localPort)) {
-    err(`直连上游 DNS 端口无效：${dns.localPort}`);
-  }
-  if (encryptedDirect && isValidIp(server) && !dns.localServerName.trim()) {
-    warn(`使用 ${dns.localType.toUpperCase()} 加密直连 DNS 时建议填写 TLS Server Name（SNI）`);
   }
 
   if (!isValidIp(dns.listenAddress.trim())) {

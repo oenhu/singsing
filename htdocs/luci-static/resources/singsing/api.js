@@ -151,7 +151,7 @@ var callClashApi = rpc.declare({
 	expect: {}
 });
 
-var ENGINE_BUNDLE_REV = 'a878aff34906';
+var ENGINE_BUNDLE_REV = '42ef1a3f4d20';
 var enginePromise = null;
 
 function loadEngine() {
@@ -202,7 +202,17 @@ function readOpenWrtSettings(lanIps) {
 				return raw.split(/[\s,]+/).map(function(x) { return x.trim(); }).filter(Boolean);
 			return [];
 		};
-		var localType = get('dns', 'local_type', 'udp');
+		var readDirectUpstream = function(sec) {
+			var type = get(sec, 'local_type', 'udp');
+			return {
+				localType: type,
+				localServer: get(sec, 'local_server', ''),
+				localPort: portNum(sec, 'local_port', engine.defaultPortForDnsType(type)),
+				localServerName: get(sec, 'local_server_name', ''),
+				localPath: get(sec, 'local_path', '/dns-query'),
+				localBootstrap: get(sec, 'local_bootstrap', '')
+			};
+		};
 		var mtuRaw = uci.get('singsing', 'tun', 'mtu');
 		var mtu = (mtuRaw === undefined || mtuRaw === null)
 			? 9000
@@ -211,13 +221,10 @@ function readOpenWrtSettings(lanIps) {
 		var includeInterfaces = splitList(uci.get('singsing', 'tun', 'include_interface'));
 
 		return {
-			dns: {
-				localType: localType,
-				localServer: get('dns', 'local_server', ''),
-				localPort: portNum('dns', 'local_port', engine.defaultPortForDnsType(localType)),
-				localServerName: get('dns', 'local_server_name', ''),
-				localPath: get('dns', 'local_path', '/dns-query'),
-				localBootstrap: get('dns', 'local_bootstrap', ''),
+			dns: Object.assign(readDirectUpstream('dns'), {
+				localUpstreams: uci.sections('singsing', 'dns_upstream').map(function(sec) {
+					return readDirectUpstream(sec['.name']);
+				}),
 				localBackupServer: get('dns', 'local_backup_server', ''),
 				listenAddress: get('dns', 'listen_address', '127.0.0.1'),
 				listenPort: portNum('dns', 'listen_port', 5335),
@@ -225,7 +232,7 @@ function readOpenWrtSettings(lanIps) {
 				dnsmasqManage: bool('dns', 'dnsmasq_manage', true),
 				allowProxyIpv6: bool('dns', 'allow_proxy_ipv6', false),
 				nonCnStrategy: get('dns', 'non_cn_strategy', 'remote_verify')
-			},
+			}),
 			tun: {
 				enabled: bool('tun', 'enabled', true),
 				interfaceName: get('tun', 'interface_name', 'singtun'),

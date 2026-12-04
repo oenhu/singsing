@@ -239,11 +239,10 @@ describe("LuCI configuration round trips", () => {
     find(modal, "select").value = "remote";
     find(modal, "textarea", (el) => String(el.attrs.placeholder).includes("每行一个域名")).value = "domain:split.example";
     await click(modal, "保存");
-    initial.form!.edit("dns.local_type", "https");
-    initial.form!.edit("dns.local_server", "9.9.9.9");
-    initial.form!.edit("dns.local_port", "8443");
-    initial.form!.edit("dns.local_server_name", "dns.quad9.net");
-    initial.form!.edit("dns.local_path", "/mvp-query");
+    await initial.upstreams!.editUpstream(0, {
+      local_type: "https", local_server: "9.9.9.9", local_port: "8443",
+      local_server_name: "dns.quad9.net", local_path: "/mvp-query",
+    });
     initial.form!.edit("dns.hijack", "0");
     initial.form!.edit("dns._remote_provider", "cloudflare");
     initial.form!.edit("dns._remote_protocol", "https");
@@ -252,8 +251,8 @@ describe("LuCI configuration round trips", () => {
 
     const reopened = await h.view("settings");
     expect(reopened.view).not.toBe(initial.view);
-    expect(reopened.form!.value("dns.local_server")).toBe("9.9.9.9");
-    expect(reopened.form!.value("dns.local_port")).toBe("8443");
+    expect(reopened.upstreams!.upstreamValue(0, "local_server")).toBe("9.9.9.9");
+    expect(reopened.upstreams!.upstreamValue(0, "local_port")).toBe("8443");
     expect(reopened.form!.value("dns._remote_provider")).toBe("cloudflare");
     expect(reopened.form!.value("dns._remote_protocol")).toBe("https");
     expect(row(reopened.root, "domain:split.example").textContent).toContain("remote");
@@ -329,10 +328,10 @@ describe("LuCI configuration round trips", () => {
 
   it("saves setting changes without applying when service is disabled", async () => {
     const h = luci(profile(), { enabled: "0" });
-    const { view, form } = await h.view("settings");
-    form!.edit("dns.local_server", "9.9.9.9");
+    const { view, upstreams } = await h.view("settings");
+    await upstreams!.editUpstream(0, { local_server: "9.9.9.9" });
     expect(await view.handleSaveApply()).toMatchObject({ ok: true, skipped_start: true });
-    expect((await h.view("settings")).form!.value("dns.local_server")).toBe("9.9.9.9");
+    expect((await h.view("settings")).upstreams!.upstreamValue(0, "local_server")).toBe("9.9.9.9");
     expect(h.calls.map(({ method }) => method)).not.toContain("apply_config");
   });
 
@@ -374,11 +373,11 @@ describe("MVP regression cases", () => {
     const initial = profile();
     initial.settings.clientSubnet = previous;
     const h = luci(initial);
-    const { view, form } = await h.view("settings");
+    const { view, form, upstreams } = await h.view("settings");
     form!.edit("dns._client_subnet", "");
-    form!.edit("dns.local_server", "9.9.9.9");
+    await upstreams!.editUpstream(0, { local_server: "9.9.9.9" });
     await view.handleSave();
-    expect(h.committedOption("dns", "local_server")).toBe("9.9.9.9");
+    expect((await h.api.buildCurrentConfig()).settings.dns.localUpstreams?.[0].localServer).toBe("9.9.9.9");
     expect((await h.api.loadActiveProfile()).profile.settings.clientSubnet).toBe("");
   });
 
@@ -397,8 +396,8 @@ describe("MVP regression cases", () => {
   ] as const)("does not continue Save & Apply when %s", async (_scenario, result) => {
     const h = luci(profile());
     h.override("commit", result);
-    const { view, form } = await h.view("settings");
-    form!.edit("dns.local_server", "9.9.9.9");
+    const { view, upstreams } = await h.view("settings");
+    await upstreams!.editUpstream(0, { local_server: "9.9.9.9" });
     await expect(view.handleSaveApply()).rejects.toThrow(/UCI|提交/);
     expect(h.calls.map(({ method }) => method)).not.toContain("apply_config");
     expect(h.calls.map(({ method }) => method)).not.toContain("save_profile");
@@ -432,9 +431,8 @@ describe("MVP regression cases", () => {
     const dns: Record<string, string> = { local_type: "udp" };
     if (port !== null) dns.local_port = port;
     const h = luci(profile(), { dns });
-    const { view, form } = await h.view("settings");
-    form!.edit("dns.local_type", "tls");
-    form!.edit("dns.local_server_name", "dns.alidns.com");
+    const { view, upstreams } = await h.view("settings");
+    await upstreams!.editUpstream(0, { local_type: "tls", local_server_name: "dns.alidns.com" });
     await view.handleSave();
     await (await h.view("settings")).view.handleSaveApply();
     expect(applied(h).config.dns.servers).toContainEqual(expect.objectContaining({
@@ -1026,11 +1024,10 @@ describe("LuCI overview generate-before-enable flow", () => {
 });
 
 describe("LuCI OpenWrt gateway settings round trip (P0/P1/P2)", () => {
-  it("saves and applies bypass, port filter, QUIC block, IPv6 mode, mixed-in, interface binding, and backup DNS", async () => {
-    const h = luci(profile());
+  it("saves and applies bypass, port filter, QUIC block, IPv6 mode, mixed-in, interface binding, and migrates legacy DNS", async () => {
+    const h = luci(profile(), { dns: { local_backup_server: "119.29.29.29" } });
     const initial = await h.view("settings");
     initial.form!.edit("main.boot_delay", "20");
-    initial.form!.edit("dns.local_backup_server", "119.29.29.29");
     initial.form!.edit("dns.non_cn_strategy", "race");
     initial.form!.edit("tun.ipv6_mode", "ipv4_only");
     initial.form!.edit("tun.include_interface", "br-lan");
@@ -1046,8 +1043,12 @@ describe("LuCI OpenWrt gateway settings round trip (P0/P1/P2)", () => {
 
     const { config } = applied(h);
     expect(h.committedOption("main", "boot_delay")).toBe("20");
-    expect(config.dns.servers).toContainEqual(expect.objectContaining({ tag: "local-backup", server: "119.29.29.29" }));
-    expect(config.dns.rules.some((r: Record<string, unknown>) => r.tag === "local-answer")).toBe(true);
+    expect(h.committedOption("dns", "local_server")).toBeNull();
+    expect(h.committedOption("dns", "local_backup_server")).toBeNull();
+    expect(h.committedOption("dns", "local_server")).toBeNull();
+    expect(h.committedOption("dns", "local_backup_server")).toBeNull();
+    expect(config.dns.servers).toContainEqual(expect.objectContaining({ tag: "local-upstream-2", type: "udp", server: "119.29.29.29" }));
+    expect(config.dns.rules.some((r: Record<string, unknown>) => r.tag === "local-answer-2")).toBe(true);
     expect(config.route.default_domain_resolver).toEqual({ server: "local", strategy: "ipv4_only" });
     expect(config.inbounds).toContainEqual(expect.objectContaining({
       tag: "tun-in",
@@ -1101,14 +1102,44 @@ describe("LuCI OpenWrt gateway settings round trip (P0/P1/P2)", () => {
 
     const h = luci(profile());
     const v = await h.view("settings");
-    expect(v.form!.value("dns._dns_grp_direct")).toContain("直连");
-    expect(v.form!.value("dns._dns_grp_remote")).toContain("代理");
-    expect(v.form!.value("dns._dns_grp_local")).toContain("dnsmasq");
+    expect(v.form!.titles.filter((title) => /^\d\. /.test(title))).toEqual([
+      "1. 直连 DNS 设置", "2. 远程 DNS 设置", "3. 本地 DNS 接管",
+    ]);
 
     const apiSrc = fs.readFileSync("htdocs/luci-static/resources/singsing/api.js", "utf8");
     const bundleBytes = fs.readFileSync("htdocs/luci-static/resources/singsing/engine-bundle.js");
     const expectedRev = crypto.createHash("sha256").update(bundleBytes).digest("hex").slice(0, 12);
     expect(apiSrc).toContain(`var ENGINE_BUNDLE_REV = '${expectedRev}';`);
     expect(apiSrc).toContain("rev=' + encodeURIComponent(ENGINE_BUNDLE_REV)");
+  });
+
+  it("reads UCI upstream rows with independent protocols and keeps them after saving the DNS form", async () => {
+    const h = luci(profile(), {
+      dns: { local_server: "" },
+      dnsUpstreams: [
+        { local_type: "tcp", local_server: "9.9.9.9", local_port: "5353" },
+        { local_type: "https", local_server: "dns.quad9.net", local_bootstrap: "9.9.9.9" },
+      ],
+    });
+    const v = await h.view("settings");
+    await v.upstreams!.editUpstream(0, { local_server: "119.29.29.29" });
+    await v.view.handleSave();
+
+    const { settings, result } = await h.api.buildCurrentConfig();
+    expect(settings.dns.localServer).toBe("");
+    expect(settings.dns.localUpstreams).toEqual([
+      expect.objectContaining({ localType: "tcp", localServer: "119.29.29.29", localPort: 5353 }),
+      expect.objectContaining({ localType: "https", localPort: 443, localPath: "/dns-query", localBootstrap: "9.9.9.9" }),
+    ]);
+    expect(result.config.dns).toMatchObject({
+      servers: expect.arrayContaining([
+        expect.objectContaining({ tag: "local", type: "tcp", server_port: 5353 }),
+        expect.objectContaining({
+          tag: "local-upstream-2", type: "https", server_port: 443,
+          domain_resolver: { server: "local-upstream-2-bootstrap", strategy: "prefer_ipv4" },
+        }),
+        expect.objectContaining({ tag: "local-upstream-2-bootstrap", type: "udp", server: "9.9.9.9", server_port: 53 }),
+      ]),
+    });
   });
 });

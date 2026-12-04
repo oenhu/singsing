@@ -90,6 +90,20 @@ function getUci() {
 	return c;
 }
 
+function getDirectDns(c) {
+	let upstreams = [];
+	function add(server, protocol) {
+		let address = trim(server || '');
+		if (length(address)) push(upstreams, { address, protocol: protocol || 'udp' });
+	}
+	add(c.get('singsing', 'dns', 'local_server'), c.get('singsing', 'dns', 'local_type'));
+	c.foreach('singsing', 'dns_upstream', function(section) {
+		add(section.local_server, section.local_type);
+	});
+	add(c.get('singsing', 'dns', 'local_backup_server'), 'udp');
+	return upstreams;
+}
+
 function getSingboxBin(c) {
 	return c.get('singsing', 'main', 'singbox_bin') || '/usr/bin/sing-box';
 }
@@ -396,6 +410,7 @@ const methods = {
 			let configExists = stat(SB_CONFIG) != null;
 			let dnsmasqTakenOver = isDnsmasqTakenOver();
 			let lanIps = getLanIps();
+			let directDns = getDirectDns(c);
 
 			return {
 				running: running,
@@ -411,8 +426,9 @@ const methods = {
 				dnsmasq_taken_over: dnsmasqTakenOver,
 				enabled: c.get('singsing', 'main', 'enabled') == '1',
 				active_profile: c.get('singsing', 'main', 'active_profile') || 'default',
-				local_dns: c.get('singsing', 'dns', 'local_server') || '',
-				local_dns_type: c.get('singsing', 'dns', 'local_type') || 'udp',
+				local_dns: directDns[0]?.address || '',
+				local_dns_type: directDns[0]?.protocol || 'udp',
+				local_dns_servers: directDns,
 				listen_port: int(c.get('singsing', 'dns', 'listen_port') || '5335'),
 				lan_ips: lanIps,
 				wan_dns: getWanDns(lanIps),
@@ -587,8 +603,7 @@ const methods = {
 			let c = getUci();
 			let wasEnabled = c.get('singsing', 'main', 'enabled') == '1';
 			if (act == 'start' || act == 'restart') {
-				let localDns = trim(c.get('singsing', 'dns', 'local_server') || '');
-				if (length(localDns) == 0 || runCmd(`${SERVICE_MGR} check_local_dns`).code != 0)
+				if (runCmd(`${SERVICE_MGR} check_local_dns`).code != 0)
 					return { ok: false, error: '必须先填写有效的直连上游 DNS 配置（不可为空、回环地址或路由器自身 IP；DoT/DoH 域名需填引导 IP）' };
 				if (!wasEnabled) {
 					c.set('singsing', 'main', 'enabled', '1');
@@ -623,12 +638,13 @@ const methods = {
 		call: function() {
 			let c = getUci();
 			let port = int(c.get('singsing', 'dns', 'listen_port') || '5335');
-			let localDns = c.get('singsing', 'dns', 'local_server') || '';
+			let directDns = getDirectDns(c);
 			let lanIps = getLanIps();
 			let portBusy = isPortListening(port);
 
 			return {
-				local_dns: localDns,
+				local_dns: directDns[0]?.address || '',
+				local_dns_servers: directDns,
 				listen_port: port,
 				port_in_use: portBusy,
 				lan_ips: lanIps,

@@ -79,6 +79,41 @@ describe.skipIf(process.env.SINGSING_VERIFY_CORE !== "1")("sing-box 1.14.4 binar
     expect(run("version").split("\n")[0]).toBe("sing-box version 1.14.4");
   });
 
+  it.each(["remote_verify", "race"] as const)("checks parallel direct DNS with Non-CN %s", (strategy) => {
+    const f = serviceApplyFixture();
+    try {
+      const profile = blueprintProfile();
+      profile.settings.defaultMode = "Non-CN";
+      profile.nodes = [newNode({
+        tag: "dns-test",
+        body: JSON.stringify({
+          type: "vless", server: "proxy.example", server_port: 443, uuid: "025792b0-4e8e-4b76-a999-4f4ac68be9c1",
+        }),
+      })];
+      const settings = defaultOpenWrtSettings();
+      settings.tun.enabled = false;
+      settings.dns.localServer = "223.5.5.5";
+      settings.dns.localUpstreams = [
+        { localType: "tcp", localServer: "9.9.9.9", localPort: 53, localServerName: "", localPath: "" },
+        {
+          localType: "https", localServer: "dns.quad9.net", localPort: 443,
+          localServerName: "", localPath: "/dns-query", localBootstrap: "9.9.9.9",
+        },
+      ];
+      settings.dns.localBackupServer = "119.29.29.29";
+      settings.dns.nonCnStrategy = strategy;
+      settings.paths.cacheFile = join(f.dir, "cache.db");
+      settings.paths.ruleSetDir = f.dir;
+      const { config, issues, ruleSets } = generateOpenWrtConfig(profile, settings);
+      expect(issues.filter(({ level }) => level === "error")).toEqual([]);
+      writeLocalRuleSets(f.dir, ruleSets);
+      writeCheckedJSON(f.config, config);
+      expect(() => run("check", "-c", f.config)).not.toThrow();
+    } finally {
+      f.dispose();
+    }
+  });
+
   it.each(["Direct", "GFWList", "Non-CN", "Global"] as const)("checks generated JSON, Schema and the real core in %s mode", (mode) => {
     const f = serviceApplyFixture();
     try {

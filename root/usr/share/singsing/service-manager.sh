@@ -85,28 +85,43 @@ wait_port_listening() {
 	return 1
 }
 
-check_local_dns() {
-	local srv="" ltype="" bootstrap=""
-	if [ "$#" -gt 0 ]; then
-		srv="$1"
-		if [ "$#" -ge 2 ]; then
-			ltype="$2"
-		else
-			ltype="$(uci_get "dns.local_type" "udp")"
-		fi
-		if [ "$#" -ge 3 ]; then
-			bootstrap="$3"
-		else
-			bootstrap="$(uci_get "dns.local_bootstrap" "")"
-		fi
-	else
-		srv="$(uci_get "dns.local_server" "")"
-		ltype="$(uci_get "dns.local_type" "udp")"
-		bootstrap="$(uci_get "dns.local_bootstrap" "")"
-	fi
-	[ -n "$srv" ] || return 1
+list_direct_dns_sections() {
+	uci -q show singsing 2>/dev/null | sed -n 's/^singsing\.\([^=]*\)=dns_upstream$/\1/p'
+}
 
-	DNS_SRV="$srv" DNS_TYPE="$ltype" DNS_BOOTSTRAP="$bootstrap" ucode -e '
+check_local_dns() {
+	local section sections legacy backup found=0
+	if [ "$#" -gt 0 ]; then
+		check_direct_dns_target "$1" "${2-$(uci_get "dns.local_type" "udp")}" "${3-$(uci_get "dns.local_bootstrap" "")}"
+		return $?
+	fi
+
+	sections="$(list_direct_dns_sections)"
+	while IFS= read -r section; do
+		[ -n "$section" ] || continue
+		check_direct_dns_target "$(uci_get "$section.local_server" "")" \
+			"$(uci_get "$section.local_type" "udp")" "$(uci_get "$section.local_bootstrap" "")" || return 1
+		found=1
+	done <<EOF
+$sections
+EOF
+	legacy="$(uci_get "dns.local_server" "")"
+	if [ -n "$legacy" ]; then
+		check_direct_dns_target "$legacy" "$(uci_get "dns.local_type" "udp")" \
+			"$(uci_get "dns.local_bootstrap" "")" || return 1
+		found=1
+	fi
+	backup="$(uci_get "dns.local_backup_server" "")"
+	if [ -n "$backup" ]; then
+		check_direct_dns_target "$backup" "udp" "" || return 1
+		found=1
+	fi
+	[ "$found" = "1" ]
+}
+
+check_direct_dns_target() {
+	[ -n "$1" ] || return 1
+	DNS_SRV="$1" DNS_TYPE="$2" DNS_BOOTSTRAP="$3" ucode -e '
 		import { popen } from "fs";
 
 		function isV4(ip) {
@@ -685,7 +700,7 @@ apply_config() {
 		fi
 
 		if ! check_local_dns; then
-			printf 'Valid direct upstream DNS configuration (dns.local_server / dns.local_bootstrap) is required before applying\n' >&2
+			printf 'At least one valid direct DNS upstream is required before applying\n' >&2
 			exit 1
 		fi
 
@@ -807,7 +822,7 @@ write_config() {
 		fi
 
 		if ! check_local_dns; then
-			printf 'Valid direct upstream DNS configuration (dns.local_server / dns.local_bootstrap) is required before writing config\n' >&2
+			printf 'At least one valid direct DNS upstream is required before writing config\n' >&2
 			exit 1
 		fi
 

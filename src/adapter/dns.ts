@@ -9,7 +9,7 @@ import {
 } from "../upstream/generate";
 import { resolveRuleSet, sagerNetUrl, type ResolvedRuleSet } from "../upstream/rule-sets";
 import type { Profile } from "../upstream/types";
-import type { Ipv6Mode, NonCnDnsStrategy, OpenWrtDnsSettings, OpenWrtSettings } from "./types";
+import { directDnsUpstreams, type Ipv6Mode, type NonCnDnsStrategy, type OpenWrtDirectDnsUpstream, type OpenWrtSettings } from "./types";
 import { isValidHostname, isValidIp } from "./validation";
 
 type Json = Record<string, unknown>;
@@ -57,17 +57,21 @@ export function resolveDomainStrategy(ipv6Mode: Ipv6Mode): "ipv4_only" | "prefer
 }
 
 /**
- * Build the direct upstream DNS server object (tag: "local").
+ * Build a direct upstream DNS server object.
  * Supports IPv4/IPv6 direct servers and domain-based DoT/DoH servers when `localBootstrap` is provided.
  */
-export function buildDirectDnsServer(dns: OpenWrtDnsSettings, ipv6Mode: Ipv6Mode = "direct"): Json {
+export function buildDirectDnsServer(
+  dns: OpenWrtDirectDnsUpstream,
+  ipv6Mode: Ipv6Mode = "direct",
+  tag = "local",
+): Json {
   const host = dns.localServer.trim();
   const bootstrap = (dns.localBootstrap || "").trim();
   const encrypted = dns.localType === "tls" || dns.localType === "https";
 
   const server: Json = {
     type: dns.localType,
-    tag: "local",
+    tag,
     server: host,
     server_port: dns.localPort,
   };
@@ -84,7 +88,7 @@ export function buildDirectDnsServer(dns: OpenWrtDnsSettings, ipv6Mode: Ipv6Mode
     };
     if (!isValidIp(host) && isValidHostname(host) && bootstrap) {
       server.domain_resolver = {
-        server: "local-bootstrap",
+        server: `${tag}-bootstrap`,
         strategy: resolveDomainStrategy(ipv6Mode),
       };
     }
@@ -139,6 +143,23 @@ function isMainDirectLocalRule(rule: Json): boolean {
   );
 }
 
+/** Keep list overlap out of the automatic Non-CN direct match, preserving explicit direct rules. */
+function excludeGfwFromCnSiteMatch(rule: Json): Json {
+  if (!Array.isArray(rule.rules)) return rule;
+  const rules = (rule.rules as Json[]).map(excludeGfwFromCnSiteMatch);
+  const branches = rules.flatMap((child) =>
+    child.mode === "or" && Array.isArray(child.rules) ? (child.rules as Json[]) : [child],
+  );
+  if (
+    rule.mode === "and" &&
+    rules.some((child) => child.clash_mode === "Non-CN" && child.invert !== true) &&
+    branches.some((child) => child.rule_set === "geosite-geolocation-cn")
+  ) {
+    return { ...rule, rules: [...rules, { rule_set: "gfwlist", invert: true }] };
+  }
+  return { ...rule, rules };
+}
+
 function isCustomProxyRemoteRule(rule: Json): boolean {
   return rule.action === "route" && rule.server === "remote" && rule.type === "logical" && rule.mode === "and";
 }
@@ -149,6 +170,14 @@ function referencesLocalAnswer(rule: Json): boolean {
     return (rule.rules as Json[]).some(referencesLocalAnswer);
   }
   return false;
+}
+
+function useLocalAnswerTag(rule: Json, tag: string): Json {
+  if (rule.match_response === "local-answer") return { ...rule, match_response: tag };
+  if (Array.isArray(rule.rules)) {
+    return { ...rule, rules: (rule.rules as Json[]).map((child) => useLocalAnswerTag(child, tag)) };
+  }
+  return rule;
 }
 
 function isLocalPrivateRaceRule(rule: Json): boolean {
@@ -187,36 +216,23 @@ function adaptDnsRuleIpv6(rule: Json, ipv6Mode: Ipv6Mode): Json | null {
   return rule;
 }
 
-/** Build a direct `local` DNS route, upgrading to `local` -> `local-backup` failover when a backup server exists. */
-function buildLocalRouteRules(condition: Json, evalTag: string, hasBackup: boolean): Json[] {
-  if (!hasBackup) {
-    return [{ ...structuredClone(condition), action: "route", server: "local" }];
+function buildLocalRouteRules(condition: Json, evalTag: string, serverTags: string[]): Json[] {
+  if (serverTags.length <= 1) {
+    return [{ ...condition, action: "route", server: "local" }];
   }
-  return [
-    {
-      ...structuredClone(condition),
-      action: "evaluate",
-      server: "local",
-      tag: evalTag,
-      timeout: "1500ms",
-    },
-    or(
-      [
-        { match_response: evalTag, response_rcode: "SERVFAIL" },
-        { match_response: evalTag, response_rcode: "REFUSED" },
-      ],
-      { action: "route", server: "local-backup" },
-    ),
-    {
-      match_response: evalTag,
-      action: "respond",
-    },
-    {
-      ...structuredClone(condition),
-      action: "route",
-      server: "local-backup",
-    },
-  ];
+  const queries = serverTags.map((server, index) => ({
+    ...condition,
+    action: "evaluate",
+    server,
+    tag: `${evalTag}-${index + 1}`,
+  }));
+  const responses = queries.flatMap(({ tag }) => ["NOERROR", "NXDOMAIN"].map((response_rcode) => ({
+    match_response: tag,
+    response_rcode,
+    action: "respond",
+    race: true,
+  })));
+  return [...queries, ...responses, { ...condition, action: "predefined", rcode: "SERVFAIL" }];
 }
 
 interface DerivedRuleDns {
@@ -384,24 +400,20 @@ function adaptDomainResolvers(config: Json, ipv6Mode: Ipv6Mode): void {
 
 /**
  * Adapt DNS servers, DNS rules, `domain_resolver` strategies, dns-in inbound, and route hijack rule for OpenWrt:
- * - Replace `tag: "local"` with user's manual direct upstream DNS (+ optional bootstrap/backup servers).
+ * - Configure user-supplied direct upstreams and use native DNS rule racing when several are present.
  * - Apply explicit `domain_resolver.strategy` (`ipv4_only` / `prefer_ipv4`) to `default_domain_resolver` and nodes.
  * - Remove `{ preferred_by: "local", ... }` and prevent LAN/single-label DNS leaks via NXDOMAIN.
  * - Derive per-outbound `detour` DNS servers for custom routing rules targeting specific nodes/groups.
  * - Route `gfwlist` directly to `remote` in `Non-CN` mode to eliminate blocked-domain DNS leaks.
- * - Support `remote_verify` (default anti-pollution) and `race` (hardened parallel race) Non-CN DNS strategies
- *   with full `local-backup` failover across direct and fallback rules.
+ * - Reuse the direct upstream list for Non-CN remote verification and parallel race.
  * - Add `dns-in` direct inbound and prepend `{ inbound: "dns-in", action: "hijack-dns" }`.
  */
 export function adaptDns(config: Json, settings: OpenWrtSettings, profile?: Profile): void {
   const dnsObj = config.dns as { servers?: Json[]; rules?: Json[] } | undefined;
   if (!dnsObj) return;
 
-  const bootstrap = (settings.dns.localBootstrap || "").trim();
-  const backup = (settings.dns.localBackupServer || "").trim();
-  const directHost = settings.dns.localServer.trim();
-  const encrypted = settings.dns.localType === "tls" || settings.dns.localType === "https";
-  const needsBootstrap = encrypted && !isValidIp(directHost) && isValidHostname(directHost) && !!bootstrap;
+  const directUpstreams = directDnsUpstreams(settings.dns);
+  const directTags = directUpstreams.map((_, index) => index === 0 ? "local" : `local-upstream-${index + 1}`);
   const ipv6Mode: Ipv6Mode = settings.tun.ipv6Mode ?? (settings.tun.ipv6 ? "direct" : "ipv4_only");
   const allowProxyIpv6 = settings.dns.allowProxyIpv6 === true;
   const nonCnStrategy: NonCnDnsStrategy = settings.dns.nonCnStrategy ?? "remote_verify";
@@ -409,30 +421,24 @@ export function adaptDns(config: Json, settings: OpenWrtSettings, profile?: Prof
   const ecs: Json = ecsVal ? { client_subnet: ecsVal } : {};
 
   if (Array.isArray(dnsObj.servers)) {
-    const directServer = buildDirectDnsServer(settings.dns, ipv6Mode);
+    const directServers = directUpstreams.map((upstream, index) => buildDirectDnsServer(upstream, ipv6Mode, directTags[index]));
     const idx = dnsObj.servers.findIndex((s) => s.tag === "local");
     if (idx >= 0) {
-      dnsObj.servers[idx] = directServer;
+      dnsObj.servers.splice(idx, 1, ...directServers);
     } else {
-      dnsObj.servers.unshift(directServer);
+      dnsObj.servers.unshift(...directServers);
     }
 
-    if (needsBootstrap && !dnsObj.servers.some((s) => s.tag === "local-bootstrap")) {
-      dnsObj.servers.push({
-        type: "udp",
-        tag: "local-bootstrap",
-        server: bootstrap,
-        server_port: 53,
-      });
-    }
-
-    if (backup && !dnsObj.servers.some((s) => s.tag === "local-backup")) {
-      dnsObj.servers.push({
-        type: "udp",
-        tag: "local-backup",
-        server: backup,
-        server_port: 53,
-      });
+    for (const [index, directServer] of directServers.entries()) {
+      const resolver = directServer.domain_resolver as { server: string } | undefined;
+      if (resolver && !dnsObj.servers.some((s) => s.tag === resolver.server)) {
+        dnsObj.servers.push({
+          type: "udp",
+          tag: resolver.server,
+          server: directUpstreams[index].localBootstrap!.trim(),
+          server_port: 53,
+        });
+      }
     }
   }
 
@@ -498,7 +504,7 @@ export function adaptDns(config: Json, settings: OpenWrtSettings, profile?: Prof
         continue;
       }
 
-      const v6Adapted = adaptDnsRuleIpv6(rule, ipv6Mode);
+      const v6Adapted = adaptDnsRuleIpv6(excludeGfwFromCnSiteMatch(rule), ipv6Mode);
       if (!v6Adapted) continue;
 
       // Insert per-outbound derived DNS rules right before the generic custom-proxy -> remote rule.
@@ -507,11 +513,17 @@ export function adaptDns(config: Json, settings: OpenWrtSettings, profile?: Prof
         insertedDerivedRules = true;
       }
 
-      // Main direct rule: wire backup failover when configured, then insert Non-CN gfwlist leak guard.
+      // Use the direct upstream list and keep the Non-CN gfwlist guard ahead of unknown domains.
       if (isMainDirectLocalRule(v6Adapted)) {
         const { action: _action, server: _server, ...condition } = v6Adapted;
-        adaptedRules.push(...buildLocalRouteRules(condition, "local-direct", !!backup));
+        adaptedRules.push(...buildLocalRouteRules(condition, "local-direct", directTags));
         pushNonCnGfwDirectRemote();
+        continue;
+      }
+      // Explicit per-domain rules also use the parallel direct upstreams when configured.
+      if (directTags.length > 1 && v6Adapted.action === "route" && v6Adapted.server === "local") {
+        const { action: _action, server: _server, ...condition } = v6Adapted;
+        adaptedRules.push(...buildLocalRouteRules(condition, `local-rule-${adaptedRules.length}`, directTags));
         continue;
       }
 
@@ -540,7 +552,7 @@ export function adaptDns(config: Json, settings: OpenWrtSettings, profile?: Prof
           if (allowProxyIpv6 && ipv6Mode === "ipv4_only") {
             adaptedRules.push(and([{ query_type: "AAAA" }, fallbackCond], { action: "predefined", rcode: "NOERROR" }));
           }
-          adaptedRules.push(...buildLocalRouteRules(fallbackCond, "local-fallback", !!backup));
+          adaptedRules.push(...buildLocalRouteRules(fallbackCond, "local-fallback", directTags));
           adaptedRules.push(v6Adapted);
           continue;
         }
@@ -550,13 +562,22 @@ export function adaptDns(config: Json, settings: OpenWrtSettings, profile?: Prof
               and([{ query_type: "AAAA" }, { clash_mode: "Non-CN" }], { action: "predefined", rcode: "NOERROR" }),
             );
           }
-          adaptedRules.push(...buildLocalRouteRules({ clash_mode: "Non-CN" }, "local-timeout-fallback", !!backup));
+          adaptedRules.push(...buildLocalRouteRules({ clash_mode: "Non-CN" }, "local-timeout-fallback", directTags));
           adaptedRules.push(v6Adapted);
           continue;
         }
       } else {
         // Hardened race mode: drop `ip_is_private` race winner to prevent 127.0.0.1/0.0.0.0/10.x poisoning hijacks.
         if (isLocalPrivateRaceRule(v6Adapted)) {
+          continue;
+        }
+        if (directTags.length > 1 && referencesLocalAnswer(v6Adapted)) {
+          directTags.forEach((server, index) => {
+            const tag = `local-answer-${index + 1}`;
+            adaptedRules.push(v6Adapted.action === "evaluate"
+              ? { ...v6Adapted, server, tag }
+              : useLocalAnswerTag(v6Adapted, tag));
+          });
           continue;
         }
         if (isRemoteRespondRule(v6Adapted)) {
@@ -567,7 +588,7 @@ export function adaptDns(config: Json, settings: OpenWrtSettings, profile?: Prof
               { match_response: "remote-answer", response_rcode: "REFUSED" },
             ]),
           ]);
-          adaptedRules.push(...buildLocalRouteRules(errFallbackCond, "local-fallback", !!backup));
+          adaptedRules.push(...buildLocalRouteRules(errFallbackCond, "local-fallback", directTags));
           adaptedRules.push(v6Adapted);
           continue;
         }

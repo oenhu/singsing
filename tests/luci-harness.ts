@@ -116,7 +116,12 @@ function loadModule<T>(name: string, globals: Record<string, unknown>): T {
   return new Function(...Object.keys(globals), source)(...Object.values(globals)) as T;
 }
 
-export function luci(profile: Profile, options: { enabled?: string; configExists?: boolean; dns?: Record<string, string> } = {}) {
+export function luci(profile: Profile, options: {
+  enabled?: string;
+  configExists?: boolean;
+  dns?: Record<string, string>;
+  dnsUpstreams?: Record<string, string>[];
+} = {}) {
   const active = "mvp-test";
   const profiles = new Map([[active, JSON.stringify(profile)]]);
   const calls: { method: string; params: Reply }[] = [];
@@ -126,9 +131,13 @@ export function luci(profile: Profile, options: { enabled?: string; configExists
     main: { active_profile: active, enabled: options.enabled ?? "1" },
     dns: { local_server: "223.5.5.5", ...options.dns },
   };
+  for (const [index, upstream] of (options.dnsUpstreams ?? []).entries()) {
+    committed[`upstream${index}`] = { ".type": "dns_upstream", ...upstream };
+  }
   let staged: UciValues = {};
   let pending: UciValues = {};
   let cache: UciValues = {};
+  let nextSection = 0;
   const status = {
     running: false,
     tun_up: false,
@@ -159,7 +168,16 @@ export function luci(profile: Profile, options: { enabled?: string; configExists
       }
     },
     unload: () => { cache = {}; },
+    sections: (_package: string, type: string) => Object.entries(cache)
+      .filter(([, entries]) => entries[".type"] === type)
+      .map(([name, entries]) => ({ ...entries, ".name": name })),
     get: (_package: string, section: string, option: string) => cache[section]?.[option],
+    add: (_package: string, type: string) => {
+      const name = `new_dns${++nextSection}`;
+      setOption(cache, name, ".type", type);
+      setOption(pending, name, ".type", type);
+      return name;
+    },
     set: (_package: string, section: string, option: string, value: string) => {
       setOption(cache, section, option, value);
       setOption(pending, section, option, value);
@@ -255,23 +273,59 @@ export function luci(profile: Profile, options: { enabled?: string; configExists
     remove?(section: string): void;
     value(): void;
     depends(): void;
+    map: FormMap;
   };
+  const maps: FormMap[] = [];
 
   // Map.save models changed fields only. The production callbacks still decide which store gets each field.
   class FormMap {
     private options = new Map<string, Option>();
     private edits = new Map<Option, string>();
+    readonly titles: string[] = [];
 
-    section(_kind: unknown, section: string) {
+    constructor() { maps.push(this); }
+
+    section(_kind: unknown, section: string, _sectionType?: string, title?: string) {
+      if (title) this.titles.push(title);
       const option = (_type: unknown, name: string) => {
         const entry: Option = {
-          section, name, value() {}, depends() {},
+          section, name, map: this, value() {}, depends() {},
           formvalue: () => this.edits.get(entry) ?? uci.get("singsing", section, name),
         };
         this.options.set(`${section}.${name}`, entry);
         return entry;
       };
       return { option, tab() {}, taboption: (_tab: string, type: unknown, name: string) => option(type, name) };
+    }
+
+    lookupOption(name: string, section: string) {
+      const key = `${section}.${name}`;
+      let option = this.options.get(key);
+      const template = this.options.get(`dns_upstream.${name}`);
+      if (!option && template && cache[section]?.[".type"] === "dns_upstream") {
+        const entry: Option = {
+          ...template, section,
+          formvalue: () => this.edits.get(entry) ?? uci.get("singsing", section, name),
+        };
+        option = entry;
+        this.options.set(key, entry);
+      }
+      return option ? [option, section] : null;
+    }
+
+    editUpstream(index: number, changes: Record<string, string>) {
+      const section = uci.sections("singsing", "dns_upstream")[index]?.[".name"];
+      if (!section) throw new Error(`Unknown direct DNS server: ${index}`);
+      for (const [field, value] of Object.entries(changes)) {
+        this.lookupOption(field, section);
+        this.edit(`${section}.${field}`, value);
+      }
+      return this.save();
+    }
+
+    upstreamValue(index: number, option: string) {
+      const section = uci.sections("singsing", "dns_upstream")[index]?.[".name"];
+      return section ? uci.get("singsing", section, option) : undefined;
     }
 
     edit(key: string, value: string) {
@@ -306,6 +360,7 @@ export function luci(profile: Profile, options: { enabled?: string; configExists
     async render() { return E("div"); }
   }
 
+
   const window = { SingboxConfgen: engine, confirm: () => true };
   const api = loadModule<Api>("singsing/api.js", { baseclass: extend, rpc, uci, ui, window, E });
 
@@ -320,11 +375,12 @@ export function luci(profile: Profile, options: { enabled?: string; configExists
       return modal;
     },
     async view(name: "overview" | "nodes" | "settings" | "routing" | "groups" | "tailscale") {
+      const before = maps.length;
       const view = loadModule<View & { _map?: FormMap }>(`view/singsing/${name}.js`, {
         view: extend, api, form: { Map: FormMap }, poll: { add() {}, remove() {} }, uci, ui, window, E,
       });
       const root = await view.render(await view.load());
-      return { view, root, form: view._map };
+      return { view, root, form: view._map, upstreams: name === "settings" ? maps[before + 1] : undefined };
     },
   };
 }

@@ -5,7 +5,8 @@
 ## 核心特性
 
 - **完整保留上游配置引擎**：`src/upstream/` 原样保留上游 DNS/IPv6 策略（GFWList / Non-CN 并行竞速 / Global / Direct）、20+ 协议模板与多格式导入解析器（sing-box JSON / Clash / Mihomo / Base64 / SIP008 / 分享链接）。
-- **强制手动指定直连上游 DNS**：不依赖 WAN 自动获取的 DNS；未填写有效直连 DNS IP 时禁止应用与启动，自动拦截回环地址及路由器自身 LAN IP，局域网域名（`.lan`/`.home.arpa`）到达 sing-box 后优先返回 NXDOMAIN，避免转发到外部上游。
+- **直连 DNS**。在 LuCI 的直连 DNS 列表至少添加一台服务器。每台可独立选择 UDP、TCP、DoT 或 DoH。sing-box 并发查询列表，采用首个 `NOERROR` 或 `NXDOMAIN` 响应。旧配置的主、备地址在设置页中合入列表。sing-box 的节点地址解析绑定到列表首项。直连地址与引导 IP 会校验回环和路由器自身地址。局域网域名（如 `.lan` 和 `.home.arpa`）到达 sing-box 后优先返回 NXDOMAIN。
+- **Non-CN DNS**。默认使用 `geosite-cn` 匹配国内域名并查询直连列表，`gfwlist` 命中走远程 DNS。自动规则同时命中时优先使用 `gfwlist`。未知域名可选择远端校验或并行竞速。
 - **内存盘缓存与 DNS 转发**：
   - `cache.db` 及动态运行文件默认放在 `/tmp/singsing/`（RAM tmpfs），运行缓存默认无需写入闪存。
   - `dnsmasq` 采用 `/tmp/dnsmasq.d/dnsmasq-singsing.conf` 内存盘 Drop-in 接管，**不修改 `/etc/config/dhcp`**，停服时清除该转发片段。
@@ -20,7 +21,7 @@
 
 ### 环境与安装包
 
-从 [v0.1.6 Release](https://github.com/oenhu/singsing/releases/tag/v0.1.6) 下载与固件对应的安装包和 `SHA256SUMS`。下表记录历史版本 `0.1.3-r3` 的验证结果。
+从 [v0.1.7 Release](https://github.com/oenhu/singsing/releases/tag/v0.1.7) 下载与固件对应的安装包和 `SHA256SUMS`。下表记录历史版本 `0.1.3-r3` 的验证结果。
 
 > [!IMPORTANT]
 > GitHub 原始发布包 `v0.1.3`（`0.1.3-r1`，基线 `a5ddb08`）在两套官方 OpenWrt VM 复测中复现 4 项问题（无参 `check_local_dns` 误判、24.10 `.ipk` 属主污染、首次开启规则集定时更新未启动 `crond`、卸载后 `luci.singsing` 残留），已在 `0.1.3-r2` 与 `0.1.3-r3` 中全部修复；`0.1.3-r3` 进一步尊重系统 `cron` 开关、通过 OpenWrt 原生 `network_find_wan`/`hotplug.d` 适配任意逻辑 WAN 名称及 `ifupdate` 地址/前缀变更，并修复 Tailscale Exit Node 通告子网 OR 放行规则。
@@ -35,10 +36,10 @@
 
 ```sh
 # OpenWrt 24.10
-opkg install ./luci-app-singsing_0.1.6-r1_all.ipk
+opkg install ./luci-app-singsing_0.1.7-r1_all.ipk
 
 # OpenWrt 25.12
-apk add --allow-untrusted ./luci-app-singsing-0.1.6-r1.apk
+apk add --allow-untrusted ./luci-app-singsing-0.1.7-r1.apk
 ```
 
 依赖包来自设备固件对应的软件源。安装后进入 **服务 → Sing-Box**，填写直连上游 DNS IP，保存节点及分流。可在运行概览先点击「生成配置」完成离线校验与写入，再通过「启用服务」开关或「启动」按钮一键拉起服务。成功后在运行概览确认 TUN 状态，在运行日志确认 DNS 转发。
@@ -56,7 +57,7 @@ tar -czf /root/singsing-backup.tgz -C / etc/config/singsing etc/singsing
 - **全新安装默认 UCI（`0.1.3-r3`）**：`main.boot_delay='0'`、`dns.non_cn_strategy='remote_verify'`、`tun.strict_route='0'`、`tun.ipv6_mode='direct'`、`tun.mtu='9000'`、`tun.route_exclude_cn='0'`、`mixed.enabled='0'`、`routing.bypass_cn='1'`、`routing.cn_site_ruleset='geosite-cn'`、`routing.port_mode='all'`、`routing.udp_port_mode='follow'`、`routing.block_quic='0'`、`main.ruleset_auto_update='0'`、`main.ruleset_update_cron='0 4 * * *'`。
 - **从 `0.1.1-r1` 升级行为（已实测）**：旧 `/etc/config/singsing`（含原有 `dns.local_server` 与 `tun.strict_route='1'`）及 `/etc/singsing/sing-box.json` 均完整保留；`uci-defaults/99-singsing` 仅按缺失补齐 `mixed` 与 `routing` 段，**不覆盖已有 `tun` 段**，因此旧 UCI 中 `tun.strict_route` 保持 `'1'`，`tun.ipv6_mode` 与 `tun.mtu` 在 UCI 中保持未设置（`<unset>`）；再次通过 LuCI 预览/生成配置时，前端 `api.js` 与适配层会对缺失的 `tun.ipv6_mode` 按 `'direct'`、缺失的 `tun.mtu` 按 `9000` 生成有效配置（`strict_route` 仍沿用旧值 `true`，用户可在设置页按需改为关闭）。
 
-升级后检查活动 Profile、节点及 DNS 设置，预览并应用配置，再从局域网客户端验证 DNS、直连和代理。如果新包无法正常运行，停止服务，重新安装上一个可用包并从备份恢复插件配置，再运行 `sing-box check` 后启动。
+从旧版升级后，打开「基本设置 → 直连 DNS 设置」，确认原有地址已显示在列表里，再点「保存并应用」，将列表写入 UCI 并生成运行配置。检查活动 Profile 和节点，再从局域网客户端验证 DNS、直连和代理。如果新包无法正常运行，停止服务，重新安装上一个可用包并从备份恢复插件配置，再运行 `sing-box check` 后启动。
 
 ### 卸载
 

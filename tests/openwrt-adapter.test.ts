@@ -206,6 +206,41 @@ describe("DNS adaptation, LAN leak prevention, and upstream policy preservation"
     expect(raceCfg.dns.rules.some((r: any) => r.match_response === "local-answer" && r.ip_is_private === true)).toBe(false);
   });
 
+  it.each(["remote_verify", "race"] as const)("routes known and unknown domains with multiple direct DNS servers in Non-CN %s", (nonCnStrategy) => {
+    const settings = validSettings();
+    settings.dns.nonCnStrategy = nonCnStrategy;
+    settings.dns.localUpstreams = [
+      { localType: "tcp", localServer: "119.29.29.29", localPort: 53, localServerName: "", localPath: "" },
+    ];
+    const { config } = generateOpenWrtConfig(blueprintProfile(), settings) as { config: any };
+    const { rules } = config.dns;
+    const options = { mode: "Non-CN", qtype: "A" } as const;
+    expect(walk(rules, { ...options, cnSite: true }).evaluated).toEqual(["local", "local-upstream-2"]);
+    for (const cnSite of [false, true]) {
+      expect(walk(rules, { ...options, cnSite, gfw: true })).toEqual({ evaluated: [], final: "route:remote" });
+    }
+    expect(walk(rules, { ...options, cnSite: true, gfw: true, customDirect: true }).evaluated)
+      .toEqual(["local", "local-upstream-2"]);
+    // The walk leaves the remote response unresolved, so remote_verify reaches the timeout fallback.
+    const expectedUnknown = nonCnStrategy === "race"
+      ? ["local", "local-upstream-2", "remote"]
+      : ["remote", "local", "local-upstream-2"];
+    expect(walk(rules, options).evaluated).toEqual(expectedUnknown);
+  });
+
+  it("applies router-address and bootstrap validation to each parallel upstream", () => {
+    const settings = validSettings({ routerLanIps: ["192.168.1.1"] });
+    settings.dns.localUpstreams = [
+      { localType: "tcp", localServer: "192.168.1.1", localPort: 53, localServerName: "", localPath: "" },
+      { localType: "https", localServer: "dns.quad9.net", localPort: 443, localServerName: "", localPath: "" },
+    ];
+    const { issues } = generateOpenWrtConfig(blueprintProfile(), settings);
+    expect(issues.filter(({ level }) => level === "error").map(({ detail }) => detail)).toEqual(expect.arrayContaining([
+      expect.stringContaining("直连 DNS 2不能设为路由器自身地址"),
+      expect.stringContaining("直连 DNS 3「dns.quad9.net」为域名时，必须填写"),
+    ]));
+  });
+
   it("adds dns-in inbound and prepends dns-in hijack-dns route rule", () => {
     const dnsIn = config.inbounds.find((i: any) => i.tag === "dns-in");
     expect(dnsIn).toEqual({
@@ -682,7 +717,7 @@ describe("P0/P1/P2 OpenWrt gateway enhancements (bypass, ports, QUIC, interfaces
     });
     expect(config.dns.servers).toContainEqual({
       type: "udp",
-      tag: "local-backup",
+      tag: "local-upstream-2",
       server: "119.29.29.29",
       server_port: 53,
     });

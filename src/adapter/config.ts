@@ -74,7 +74,7 @@ function adaptPathsAndRuntime(config: Json, settings: OpenWrtSettings): void {
  * Generate an OpenWrt-ready sing-box 1.14+ configuration from an upstream Profile + OpenWrtSettings.
  *
  * Preserves all upstream DNS/IPv6/routing/protocol logic while adapting:
- * 1. Mandatory manual direct upstream DNS (`local`, optional bootstrap/backup) + dnsmasq `dns-in` inbound + LAN leak prevention + OpenWrt IPv6 mode.
+ * 1. Direct DNS upstream list + dnsmasq `dns-in` inbound + LAN leak prevention + OpenWrt IPv6 mode.
  * 2. Native Linux TUN (`auto_redirect`, `dns_mode`, `include_interface`, `route_exclude_address_set`, optional `mixed-in`).
  * 3. Native Linux `auto_redirect` pre-match `action: "bypass"` (CN / LAN / direct / access control / port filter), fixed access control precedence, `find_neighbor`, Tailscale Exit Node inbound rules, and optional proxied QUIC reject.
  * 4. Localized rule-sets (`type: "local"` + manifest for OpenWrt backend download/update; no bundled geo files).

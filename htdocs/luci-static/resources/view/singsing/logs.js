@@ -24,10 +24,13 @@ return view.extend({
 		});
 
 		var renderDiag = function(d) {
+			var directDns = d.local_dns_servers
+				? d.local_dns_servers.map(function(server) { return server.address; }).join('、')
+				: d.local_dns;
 			diagBox.innerHTML = '';
 			diagBox.appendChild(E('div', {}, [
 				E('strong', {}, 'DNS 诊断摘要：'),
-				'直连上游 DNS = ', E('code', {}, d.local_dns || '未填写'),
+				'直连上游 DNS = ', E('code', {}, directDns || '未填写'),
 				' ｜ dns-in 端口 = ', E('code', {}, String(d.listen_port || 5335)),
 				'（', d.port_in_use ? '已监听' : '未监听', '）',
 				' ｜ dnsmasq = ', d.dnsmasq_taken_over ? '已接管' : '未接管',

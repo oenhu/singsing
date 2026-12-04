@@ -199,6 +199,13 @@ describe("service-manager check_local_dns command dispatch regression", () => {
     expect(f.run(["check_local_dns", "dns.alidns.com", "https", "192.168.21.1"], realDnsEnv()).status).toBe(1);
     expect(f.run(["check_local_dns", "dns.alidns.com", "https", ""], realDnsEnv({ MOCK_LOCAL_BOOTSTRAP: "223.5.5.5" })).status).toBe(1);
   });
+
+  it("validates a list-only configuration and rejects a loop in any row", () => {
+    const rows = { MOCK_LOCAL_SERVER: "", MOCK_DNS_UPSTREAM_1: "223.5.5.5", MOCK_DNS_UPSTREAM_2: "9.9.9.9" };
+    expect(f.run(["check_local_dns"], realDnsEnv(rows)).status).toBe(0);
+    expect(f.run(["check_local_dns"], realDnsEnv({ ...rows, MOCK_DNS_UPSTREAM_2: "192.168.21.1" })).status).toBe(1);
+    expect(f.run(["check_local_dns"], realDnsEnv({ MOCK_LOCAL_SERVER: "", MOCK_LOCAL_BACKUP: "119.29.29.29" })).status).toBe(0);
+  });
 });
 
 describe("service-manager cron_sync and cron_remove lifecycle", () => {

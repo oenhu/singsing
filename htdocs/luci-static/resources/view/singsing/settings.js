@@ -5,13 +5,50 @@
 'require uci';
 'require singsing.api as api';
 
+function migrateLegacyDirectDns(engine) {
+	var fields = ['local_server', 'local_type', 'local_port', 'local_server_name', 'local_path', 'local_bootstrap', 'local_backup_server'];
+	var legacy = {};
+	fields.forEach(function(field) { legacy[field] = uci.get('singsing', 'dns', field); });
+	if (!legacy.local_server && !legacy.local_backup_server) return;
+
+	function upstreamValues(section) {
+		var type = section.local_type || 'udp';
+		var values = {
+			local_server: (section.local_server || '').trim(),
+			local_type: type,
+			local_port: section.local_port || String(engine.defaultPortForDnsType(type))
+		};
+		if (type === 'tls' || type === 'https') {
+			values.local_server_name = section.local_server_name || '';
+			values.local_bootstrap = section.local_bootstrap || '';
+		}
+		if (type === 'https') values.local_path = section.local_path || '/dns-query';
+		return values;
+	}
+
+	[legacy, { local_server: legacy.local_backup_server }].forEach(function(row) {
+		var values = upstreamValues(row);
+		if (!values.local_server || uci.sections('singsing', 'dns_upstream').some(function(section) {
+			var existing = upstreamValues(section);
+			return Object.keys(values).every(function(field) { return values[field] === existing[field]; });
+		})) return;
+
+		var section = uci.add('singsing', 'dns_upstream');
+		Object.keys(values).forEach(function(field) { uci.set('singsing', section, field, values[field]); });
+	});
+	fields.forEach(function(field) { uci.unset('singsing', 'dns', field); });
+}
+
 return view.extend({
 	load: function() {
 		return Promise.all([
 			uci.load('singsing'),
 			api.loadActiveProfile(),
 			api.status().catch(function() { return {}; })
-		]);
+		]).then(function(results) {
+			migrateLegacyDirectDns(results[1].engine);
+			return results;
+		});
 	},
 
 	render: function(data) {
@@ -127,65 +164,90 @@ return view.extend({
 
 		// ---------------------------------------------------------------
 		// 2. DNS 设置
-		s = m.section(form.NamedSection, 'dns', 'dns', 'DNS 设置',
-			'sing-box 运行且启用 dnsmasq 上游接管时，发给路由器的外部域名查询由 dnsmasq 转交 sing-box，再按当前 DNS 分流策略选择上游。关闭接管时，dnsmasq 使用 OpenWrt 原有配置。客户端直连外部 DNS 的 53 端口查询由下方的 TUN DNS 接管选项控制。');
-
-		var addDnsGroupHeader = function(id, title, desc) {
-			var h = s.option(form.DummyValue, id, title);
-			h.rawhtml = true;
-			h.cfgvalue = function() {
-				return '<div style="font-size:12px;opacity:0.8;padding:4px 0;border-bottom:1px solid var(--border-color-medium, rgba(127,127,127,0.25));">' + desc + '</div>';
+		var dnsSection = function(id, title, description) {
+			var section = m.section(form.NamedSection, 'dns', 'dns', title, description);
+			var render = section.render;
+			section.render = function() {
+				return render.call(this).then(function(node) {
+					// All three groups edit the same UCI section. Give each rendered group its own IDs.
+					node.id = 'singsing-dns-' + id;
+					var fields = node.querySelector('[data-section-id="dns"]');
+					if (fields) fields.id = node.id + '-fields';
+					node.style.borderTop = '1px solid var(--border-color-medium, rgba(127,127,127,0.3))';
+					node.style.paddingTop = '1rem';
+					return node;
+				});
 			};
-			h.write = function() {};
-			h.remove = function() {};
+			return section;
 		};
 
-		addDnsGroupHeader('_dns_grp_direct', '① 直连上游 DNS（必填）', '用于解析节点服务器域名，以及按当前策略分配给直连上游的域名。');
+		var addUpstreamFields = function(section) {
+			var field = section.option(form.Value, 'local_server', '服务器地址',
+				'支持 IPv4 和 IPv6。DoT / DoH 使用域名时需填写引导 DNS。');
+			field.placeholder = wanDnsList[0] || '例如 223.5.5.5';
+			field.rmempty = false;
 
-		var savedDnsType = uci.get('singsing', 'dns', 'local_type') || 'udp';
-		var savedDnsPort = uci.get('singsing', 'dns', 'local_port');
-		var localPortOption;
-		o = s.option(form.ListValue, 'local_type', '直连 DNS 协议');
-		o.value('udp', 'UDP');
-		o.value('tcp', 'TCP');
-		o.value('tls', 'DoT (TLS)');
-		o.value('https', 'DoH (HTTPS)');
-		o.default = 'udp';
-		o.write = function(section_id, value) {
-			uci.set('singsing', section_id, 'local_type', value);
-			if (value !== savedDnsType && savedDnsPort === String(engine.defaultPortForDnsType(savedDnsType)) &&
-				localPortOption.formvalue(section_id) === savedDnsPort) {
-				uci.unset('singsing', section_id, 'local_port');
-			}
+			field = section.option(form.ListValue, 'local_type', '协议');
+			field.value('udp', 'UDP');
+			field.value('tcp', 'TCP');
+			field.value('tls', 'DoT (TLS)');
+			field.value('https', 'DoH (HTTPS)');
+			field.default = 'udp';
+			field.write = function(section_id, value) {
+				var previous = uci.get('singsing', section_id, 'local_type') || 'udp';
+				var savedPort = uci.get('singsing', section_id, 'local_port');
+				var port = this.map.lookupOption('local_port', section_id);
+				uci.set('singsing', section_id, 'local_type', value);
+				if (value !== previous && savedPort === String(engine.defaultPortForDnsType(previous)) &&
+					port && port[0].formvalue(section_id) === savedPort) {
+					uci.unset('singsing', section_id, 'local_port');
+				}
+			};
+
+			field = section.option(form.Value, 'local_port', '端口', '留空使用协议默认端口（UDP / TCP 53、DoT 853、DoH 443）。');
+			field.datatype = 'port';
+			field.placeholder = '协议默认端口';
+			field.modalonly = true;
+
+			field = section.option(form.Value, 'local_server_name', 'TLS 服务器名 (SNI)', 'DoT / DoH 使用 IP 地址时，可填写证书对应的域名。');
+			field.depends('local_type', 'tls');
+			field.depends('local_type', 'https');
+			field.modalonly = true;
+
+			field = section.option(form.Value, 'local_path', 'DoH 路径');
+			field.default = '/dns-query';
+			field.depends('local_type', 'https');
+			field.modalonly = true;
+
+			field = section.option(form.Value, 'local_bootstrap', '引导 DNS IP', 'DoT / DoH 使用域名时必填，例如 223.5.5.5。');
+			field.depends('local_type', 'tls');
+			field.depends('local_type', 'https');
+			field.modalonly = true;
 		};
 
-		var wanHint = wanDnsList.length ? (' 当前检测到的 WAN DNS：' + wanDnsList.join('、') + '。') : '';
-		o = s.option(form.Value, 'local_server', '直连上游 DNS 地址（必填）',
-			'支持 IPv4/IPv6（不可填 127.0.0.1 或路由器 LAN IP）；DoT/DoH 如填域名请同时填写下方引导解析 IP。' + wanHint + '参考：阿里 223.5.5.5、DNSPod 119.29.29.29。');
-		o.placeholder = wanDnsList[0] || '例如 223.5.5.5';
-		o.rmempty = false;
+		s = dnsSection('direct', '1. 直连 DNS 设置',
+			'至少添加一台服务器。直连查询会并发发送给列表中的所有服务器，采用最先返回的可用响应。');
 
-		o = localPortOption = s.option(form.Value, 'local_port', '直连上游 DNS 端口', '留空使用协议默认端口：UDP / TCP 为 53，DoT 为 853，DoH 为 443。');
-		o.datatype = 'port';
-		o.placeholder = '协议默认端口';
+		// LuCI reloads the grid's map after a modal save. Keep other DNS form inputs in their own map.
+		var upstreamMap = new form.Map('singsing');
+		var upstreams = upstreamMap.section(form.GridSection, 'dns_upstream', '直连 DNS 列表',
+			wanDnsList.length ? '当前 WAN DNS：' + wanDnsList.join('、') : '');
+		upstreams.anonymous = true;
+		upstreams.addremove = true;
+		upstreams.addbtntitle = '添加直连 DNS';
+		upstreams.modaltitle = '直连 DNS 服务器';
+		addUpstreamFields(upstreams);
 
-		o = s.option(form.Value, 'local_server_name', 'TLS Server Name (SNI)', '仅 DoT / DoH 协议需要填写，例如 dns.alidns.com');
-		o.depends('local_type', 'tls');
-		o.depends('local_type', 'https');
+		var renderDirectSection = s.render;
+		s.render = function() {
+			return Promise.all([renderDirectSection.call(this), upstreamMap.render()]).then(function(nodes) {
+				nodes[1].id = 'singsing-dns-upstream-list';
+				nodes[0].appendChild(nodes[1]);
+				return nodes[0];
+			});
+		};
 
-		o = s.option(form.Value, 'local_path', 'DoH 路径', '仅 DoH 协议需要填写');
-		o.default = '/dns-query';
-		o.depends('local_type', 'https');
-
-		o = s.option(form.Value, 'local_bootstrap', '引导解析 DNS IP（域名模式必填）', '当 DoT/DoH 上游填写域名（如 dns.alidns.com）时，用于解析该域名的直连 IP（如 223.5.5.5）');
-		o.placeholder = wanDnsList[0] || '例如 223.5.5.5';
-		o.depends('local_type', 'tls');
-		o.depends('local_type', 'https');
-
-		o = s.option(form.Value, 'local_backup_server', '备用直连 DNS IP（可选）', '主直连 DNS 超时或返回 SERVFAIL/REFUSED 时自动回退的备用 IPv4/IPv6（留空禁用）');
-		o.placeholder = '例如 119.29.29.29';
-
-		addDnsGroupHeader('_dns_grp_remote', '② 代理上游 DNS 与分流策略', '默认经代理出口查询。哪些域名使用代理上游取决于当前 DNS 分流策略。');
+		s = dnsSection('remote', '2. 远程 DNS 设置', '远程 DNS 默认经代理出口查询。DNS 分流策略决定哪些域名使用远程上游。');
 
 		o = s.option(form.ListValue, '_remote_provider', '代理 DNS 服务商');
 		o.value('google', 'Google (8.8.8.8)');
@@ -225,9 +287,9 @@ return view.extend({
 		};
 		o.remove = function() {};
 
-		o = s.option(form.ListValue, 'non_cn_strategy', 'Non-CN 未知域名 DNS 策略', 'Non-CN 模式下，geosite-cn 走直连 DNS，gfwlist 走代理 DNS。其余未知域名可选远端校验或并行竞速。');
-		o.value('remote_verify', '远端校验防污染（推荐：先查代理 DNS，命中 CN IP 或失败再回退直连 DNS）');
-		o.value('race', '并行竞速（兼容上游：同时查直连与代理 DNS，国内 IP 优先响应）');
+		o = s.option(form.ListValue, 'non_cn_strategy', 'Non-CN 未知域名策略', '国内域名规则集使用直连 DNS 列表，gfwlist 使用远程 DNS。此选项适用于其余未知域名。');
+		o.value('remote_verify', '远端校验（先查远程 DNS，命中大陆 IP 或失败时查直连列表）');
+		o.value('race', '并行竞速（同时查直连列表与远程 DNS，直连结果命中大陆 IP 时优先采用）');
 		o.default = 'remote_verify';
 
 		o = s.option(form.Flag, 'allow_proxy_ipv6', '允许代理域名返回 IPv6 记录', '默认关闭（推荐，避免无 IPv6 节点下 TUN 假连通）；仅在代理节点全部支持双栈 IPv6 时开启');
@@ -246,7 +308,8 @@ return view.extend({
 			profile.settings.clientSubnet = '';
 		};
 
-		addDnsGroupHeader('_dns_grp_local', '③ 本地 DNS 与 dnsmasq 协调（高级）', '控制 dnsmasq 与 sing-box 的本地对接方式；一般保持默认即可。');
+		s = dnsSection('local', '3. 本地 DNS 接管',
+			'sing-box 运行且启用上游接管时，dnsmasq 转发外部域名查询。关闭接管时，dnsmasq 使用 OpenWrt 原有配置。');
 
 		o = s.option(form.Value, 'listen_address', 'sing-box DNS 监听地址');
 		o.default = '127.0.0.1';

@@ -90,7 +90,12 @@ return view.extend({
 			var mode = liveStats.mode || (profile && profile.settings && profile.settings.defaultMode) || 'GFWList';
 			var rdns = (profile && profile.settings && profile.settings.remoteDns) || { provider: 'google', protocol: 'tls' };
 			var remoteLabel = (rdns.provider || 'google').toUpperCase() + ' (' + (rdns.protocol || 'tls').toUpperCase() + ')';
-			var directDns = curSt.local_dns ? (curSt.local_dns + ' (' + (curSt.local_dns_type || 'udp').toUpperCase() + ')') : '未填写（必填）';
+			var directServers = curSt.local_dns_servers || (curSt.local_dns
+				? [{ address: curSt.local_dns, protocol: curSt.local_dns_type || 'udp' }]
+				: []);
+			var directDns = directServers.map(function(server) {
+				return server.address + ' (' + server.protocol.toUpperCase() + ')';
+			}).join('、');
 			var proxyNow = (liveStats.proxies && liveStats.proxies.proxy && liveStats.proxies.proxy.now) || '-';
 
 			var runText = curSt.running
@@ -106,7 +111,7 @@ return view.extend({
 				statCard('当前 proxy 出口', curSt.running ? proxyNow : '-'),
 				statCard('实时速率 / 连接', curSt.running ? ('↑ ' + formatBytes(liveStats.upSpeed) + '/s  ↓ ' + formatBytes(liveStats.downSpeed) + '/s (' + liveStats.connCount + ' 连接)') : '-'),
 				statCard('透明代理', curSt.tun_up ? ('TUN 已就绪 (' + curSt.tun_interface + ')') : ('未启动 (' + curSt.tun_interface + ')'), curSt.tun_up ? '#16a34a' : null),
-				statCard('直连上游 DNS', directDns, curSt.local_dns ? null : '#dc2626'),
+				statCard('直连上游 DNS', directDns || '未填写（必填）', directDns ? null : '#dc2626'),
 				statCard('代理上游 DNS', remoteLabel),
 				statCard('dnsmasq 接管', curSt.dnsmasq_taken_over ? ('已接管 (127.0.0.1#' + curSt.listen_port + ')') : '未接管', curSt.dnsmasq_taken_over ? '#16a34a' : null)
 			]));

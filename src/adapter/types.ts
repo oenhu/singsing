@@ -12,7 +12,7 @@ export type UdpPortMode = "follow" | "all" | "common" | "custom";
 export const COMMON_ROUTING_PORTS =
   "20,21,22,25,53,80,110,119,123,143,389,443,465,514,563,587,636,853,873,989,990,993,995,1194,1883,3306,3389,5222,5432,5671,5672,5900,6379,6443,6514,8080,8443,8883,9418";
 
-export interface OpenWrtDnsSettings {
+export interface OpenWrtDirectDnsUpstream {
   /** Direct upstream DNS protocol. */
   localType: DirectDnsType;
   /** Mandatory direct upstream DNS IP (or domain for DoT/DoH when `localBootstrap` is provided). */
@@ -25,7 +25,12 @@ export interface OpenWrtDnsSettings {
   localPath: string;
   /** Optional bootstrap IP (IPv4/IPv6) used to resolve a domain-based direct DoT/DoH server. */
   localBootstrap?: string;
-  /** Optional backup direct DNS IP (IPv4/IPv6) used if the primary direct DNS fails or times out. */
+}
+
+export interface OpenWrtDnsSettings extends OpenWrtDirectDnsUpstream {
+  /** Direct upstream list. The inherited upstream fields are kept for legacy settings. */
+  localUpstreams?: OpenWrtDirectDnsUpstream[];
+  /** Legacy direct DNS address, migrated as a UDP upstream. */
   localBackupServer?: string;
   /** Local listen address for sing-box dns-in direct inbound. */
   listenAddress: string;
@@ -157,6 +162,18 @@ export function defaultPortForDnsType(type: DirectDnsType): number {
   if (type === "tls") return 853;
   if (type === "https") return 443;
   return 53;
+}
+
+export function directDnsUpstreams(dns: OpenWrtDnsSettings): OpenWrtDirectDnsUpstream[] {
+  const upstreams = [...(dns.localUpstreams ?? [])];
+  if (dns.localServer.trim()) upstreams.unshift(dns);
+  const legacyBackup = (dns.localBackupServer ?? "").trim();
+  if (legacyBackup && !upstreams.some((s) =>
+    s.localType === "udp" && s.localPort === 53 && s.localServer.trim() === legacyBackup,
+  )) {
+    upstreams.push({ localType: "udp", localServer: legacyBackup, localPort: 53, localServerName: "", localPath: "" });
+  }
+  return upstreams;
 }
 
 export function defaultOpenWrtRoutingSettings(): OpenWrtRoutingSettings {
