@@ -126,9 +126,9 @@ return view.extend({
 		o.rmempty = false;
 
 		// ---------------------------------------------------------------
-		// 2. DNS 设置（全部展开，明确三部分同时生效，避免误解为三选一）
+		// 2. DNS 设置
 		s = m.section(form.NamedSection, 'dns', 'dns', 'DNS 设置',
-			'以下三部分同时生效，共同组成完整 DNS 分流链路：局域网请求先经「本地 DNS 与 dnsmasq 协调」进入 sing-box，再按分流规则分别发往「直连上游 DNS」（国内/直连域名）与「代理上游 DNS」（境外/代理域名）。');
+			'sing-box 运行且启用 dnsmasq 上游接管时，发给路由器的外部域名查询由 dnsmasq 转交 sing-box，再按当前 DNS 分流策略选择上游。关闭接管时，dnsmasq 使用 OpenWrt 原有配置。客户端直连外部 DNS 的 53 端口查询由下方的 TUN DNS 接管选项控制。');
 
 		var addDnsGroupHeader = function(id, title, desc) {
 			var h = s.option(form.DummyValue, id, title);
@@ -140,7 +140,7 @@ return view.extend({
 			h.remove = function() {};
 		};
 
-		addDnsGroupHeader('_dns_grp_direct', '① 直连上游 DNS（必填）', '负责解析国内域名、直连规则以及节点服务器域名；同时生效，与下方代理 DNS 配合分流。');
+		addDnsGroupHeader('_dns_grp_direct', '① 直连上游 DNS（必填）', '用于解析节点服务器域名，以及按当前策略分配给直连上游的域名。');
 
 		var savedDnsType = uci.get('singsing', 'dns', 'local_type') || 'udp';
 		var savedDnsPort = uci.get('singsing', 'dns', 'local_port');
@@ -185,7 +185,7 @@ return view.extend({
 		o = s.option(form.Value, 'local_backup_server', '备用直连 DNS IP（可选）', '主直连 DNS 超时或返回 SERVFAIL/REFUSED 时自动回退的备用 IPv4/IPv6（留空禁用）');
 		o.placeholder = '例如 119.29.29.29';
 
-		addDnsGroupHeader('_dns_grp_remote', '② 代理上游 DNS 与分流策略', '负责经代理出口解析境外与代理规则域名，防止 DNS 污染与泄漏（与上方直连 DNS 同时生效）。');
+		addDnsGroupHeader('_dns_grp_remote', '② 代理上游 DNS 与分流策略', '默认经代理出口查询。哪些域名使用代理上游取决于当前 DNS 分流策略。');
 
 		o = s.option(form.ListValue, '_remote_provider', '代理 DNS 服务商');
 		o.value('google', 'Google (8.8.8.8)');
@@ -225,7 +225,7 @@ return view.extend({
 		};
 		o.remove = function() {};
 
-		o = s.option(form.ListValue, 'non_cn_strategy', 'Non-CN 未知域名 DNS 策略', 'geosite-cn 走直连 DNS、gfwlist 走代理 DNS；其余未知域名可选远端校验（防污染、无泄漏）或并行竞速');
+		o = s.option(form.ListValue, 'non_cn_strategy', 'Non-CN 未知域名 DNS 策略', 'Non-CN 模式下，geosite-cn 走直连 DNS，gfwlist 走代理 DNS。其余未知域名可选远端校验或并行竞速。');
 		o.value('remote_verify', '远端校验防污染（推荐：先查代理 DNS，命中 CN IP 或失败再回退直连 DNS）');
 		o.value('race', '并行竞速（兼容上游：同时查直连与代理 DNS，国内 IP 优先响应）');
 		o.default = 'remote_verify';
@@ -252,7 +252,7 @@ return view.extend({
 		o.default = '127.0.0.1';
 		o.rmempty = false;
 
-		o = s.option(form.Value, 'listen_port', 'sing-box DNS 监听端口', 'dnsmasq 将外部域名转发至此端口（默认 5335）');
+		o = s.option(form.Value, 'listen_port', 'sing-box DNS 监听端口', '启用 dnsmasq 上游接管时，dnsmasq 将外部域名查询转发至此端口（默认 5335）。');
 		o.datatype = 'port';
 		o.default = '5335';
 		o.rmempty = false;

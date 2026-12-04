@@ -16,9 +16,11 @@
 - **静态节点多格式导入**：节点管理页直接复用上游 `singbox-confgen` 解析器，支持粘贴导入 sing-box JSON / Clash / Mihomo YAML / Base64 / SIP008 / 分享链接，不内置后台订阅定时拉取或第二套配置生成引擎。
 - **安全事务与自动回滚**：独立运行配置路径 `/etc/singsing/sing-box.json`（自动停用系统冲突的 `/etc/init.d/sing-box`），应用前强制 `sing-box check`，支持自定义核心路径与 `no_new_privs` 加固，启动检查同时覆盖进程、DNS 监听与 TUN 接口就绪，成功后原子刷新 `sing-box.last-good.json`，失败自动回滚并还原 `dnsmasq`。
 
-## 安装、升级和卸载（v0.1.3 / 0.1.3-r3 修复候选）
+## 安装、升级和卸载
 
 ### 环境与安装包
+
+从 [v0.1.6 Release](https://github.com/oenhu/singsing/releases/tag/v0.1.6) 下载与固件对应的安装包和 `SHA256SUMS`。下表记录历史版本 `0.1.3-r3` 的验证结果。
 
 > [!IMPORTANT]
 > GitHub 原始发布包 `v0.1.3`（`0.1.3-r1`，基线 `a5ddb08`）在两套官方 OpenWrt VM 复测中复现 4 项问题（无参 `check_local_dns` 误判、24.10 `.ipk` 属主污染、首次开启规则集定时更新未启动 `crond`、卸载后 `luci.singsing` 残留），已在 `0.1.3-r2` 与 `0.1.3-r3` 中全部修复；`0.1.3-r3` 进一步尊重系统 `cron` 开关、通过 OpenWrt 原生 `network_find_wan`/`hotplug.d` 适配任意逻辑 WAN 名称及 `ifupdate` 地址/前缀变更，并修复 Tailscale Exit Node 通告子网 OR 放行规则。
@@ -33,10 +35,10 @@
 
 ```sh
 # OpenWrt 24.10
-opkg install ./luci-app-singsing_0.1.3-r3_all.ipk
+opkg install ./luci-app-singsing_0.1.6-r1_all.ipk
 
-# OpenWrt 25.12 / 本次验证的 LibWrt Snapshot
-apk add --allow-untrusted ./luci-app-singsing-0.1.3-r3.apk
+# OpenWrt 25.12
+apk add --allow-untrusted ./luci-app-singsing-0.1.6-r1.apk
 ```
 
 依赖包来自设备固件对应的软件源。安装后进入 **服务 → Sing-Box**，填写直连上游 DNS IP，保存节点及分流。可在运行概览先点击「生成配置」完成离线校验与写入，再通过「启用服务」开关或「启动」按钮一键拉起服务。成功后在运行概览确认 TUN 状态，在运行日志确认 DNS 转发。
