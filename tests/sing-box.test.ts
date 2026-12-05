@@ -79,7 +79,7 @@ describe.skipIf(process.env.SINGSING_VERIFY_CORE !== "1")("sing-box 1.14.4 binar
     expect(run("version").split("\n")[0]).toBe("sing-box version 1.14.4");
   });
 
-  it.each(["remote_verify", "race"] as const)("checks parallel direct DNS with Non-CN %s", (strategy) => {
+  it.each(["remote_verify", "race"] as const)("checks parallel direct DNS and cache options with Non-CN %s", (strategy) => {
     const f = serviceApplyFixture();
     try {
       const profile = blueprintProfile();
@@ -102,6 +102,10 @@ describe.skipIf(process.env.SINGSING_VERIFY_CORE !== "1")("sing-box 1.14.4 binar
       ];
       settings.dns.localBackupServer = "119.29.29.29";
       settings.dns.nonCnStrategy = strategy;
+      settings.dns.cacheEnabled = strategy === "remote_verify";
+      settings.dns.cacheCapacity = 4096;
+      settings.dns.optimisticCache = true;
+      settings.dns.optimisticTimeoutSeconds = 3600;
       settings.paths.cacheFile = join(f.dir, "cache.db");
       settings.paths.ruleSetDir = f.dir;
       const { config, issues, ruleSets } = generateOpenWrtConfig(profile, settings);

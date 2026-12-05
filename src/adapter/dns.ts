@@ -220,19 +220,35 @@ function buildLocalRouteRules(condition: Json, evalTag: string, serverTags: stri
   if (serverTags.length <= 1) {
     return [{ ...condition, action: "route", server: "local" }];
   }
+  const query_type = ["A", "AAAA"];
+  return [
+    ...buildLocalRaceRules(and([condition, { query_type }]), evalTag, serverTags, true),
+    ...buildLocalRaceRules(and([condition, { query_type, invert: true }]), `${evalTag}-other`, serverTags, false),
+  ];
+}
+
+function buildLocalRaceRules(condition: Json, evalTag: string, serverTags: string[], requireAddress: boolean): Json[] {
   const queries = serverTags.map((server, index) => ({
     ...condition,
     action: "evaluate",
     server,
     tag: `${evalTag}-${index + 1}`,
   }));
-  const responses = queries.flatMap(({ tag }) => ["NOERROR", "NXDOMAIN"].map((response_rcode) => ({
+  const successes = queries.map(({ tag }) => ({
+    match_response: tag,
+    response_rcode: "NOERROR",
+    ...(requireAddress ? { ip_accept_any: true } : {}),
+    action: "respond",
+    race: true,
+  }));
+  // Non-racing responses wait for every pending success rule. Prefer NODATA to NXDOMAIN.
+  const negativeCodes = requireAddress ? ["NOERROR", "NXDOMAIN"] : ["NXDOMAIN"];
+  const negativeResponses = negativeCodes.flatMap((response_rcode) => queries.map(({ tag }) => ({
     match_response: tag,
     response_rcode,
     action: "respond",
-    race: true,
   })));
-  return [...queries, ...responses, { ...condition, action: "predefined", rcode: "SERVFAIL" }];
+  return [...queries, ...successes, ...negativeResponses, { ...condition, action: "predefined", rcode: "SERVFAIL" }];
 }
 
 interface DerivedRuleDns {
@@ -409,8 +425,20 @@ function adaptDomainResolvers(config: Json, ipv6Mode: Ipv6Mode): void {
  * - Add `dns-in` direct inbound and prepend `{ inbound: "dns-in", action: "hijack-dns" }`.
  */
 export function adaptDns(config: Json, settings: OpenWrtSettings, profile?: Profile): void {
-  const dnsObj = config.dns as { servers?: Json[]; rules?: Json[] } | undefined;
+  const dnsObj = config.dns as (Json & { servers?: Json[]; rules?: Json[] }) | undefined;
   if (!dnsObj) return;
+
+  const { cacheEnabled, cacheCapacity, optimisticCache, optimisticTimeoutSeconds } = settings.dns;
+  if (cacheEnabled === false) {
+    dnsObj.disable_cache = true;
+  } else {
+    if (cacheCapacity) dnsObj.cache_capacity = cacheCapacity;
+    if (optimisticCache) {
+      dnsObj.optimistic = optimisticTimeoutSeconds
+        ? { enabled: true, timeout: `${optimisticTimeoutSeconds}s` }
+        : true;
+    }
+  }
 
   const directUpstreams = directDnsUpstreams(settings.dns);
   const directTags = directUpstreams.map((_, index) => index === 0 ? "local" : `local-upstream-${index + 1}`);

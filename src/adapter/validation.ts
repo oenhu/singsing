@@ -3,6 +3,9 @@ import type { Profile } from "../upstream/types";
 import { parseClientEntries } from "./access";
 import {
   COMMON_ROUTING_PORTS,
+  MAX_DNS_CACHE_CAPACITY,
+  MAX_DNS_OPTIMISTIC_TIMEOUT_SECONDS,
+  MIN_DNS_CACHE_CAPACITY,
   directDnsUpstreams,
   type CnSiteRuleset,
   type DirectDnsType,
@@ -249,6 +252,20 @@ export function validateOpenWrtSettings(settings: OpenWrtSettings): Issue[] {
   });
   if (dns.nonCnStrategy && !NON_CN_DNS_STRATEGIES.includes(dns.nonCnStrategy)) {
     err(`Non-CN DNS 策略无效：${dns.nonCnStrategy}`);
+  }
+  if (dns.cacheEnabled !== false) {
+    const capacity = dns.cacheCapacity ?? 0;
+    if (capacity !== 0 && (
+      !Number.isInteger(capacity) || capacity < MIN_DNS_CACHE_CAPACITY || capacity > MAX_DNS_CACHE_CAPACITY
+    )) {
+      err(`DNS 缓存容量必须是 ${MIN_DNS_CACHE_CAPACITY} 至 ${MAX_DNS_CACHE_CAPACITY} 之间的整数，留空使用默认值`);
+    }
+    const timeout = dns.optimisticTimeoutSeconds ?? 0;
+    if (dns.optimisticCache && timeout !== 0 && (
+      !Number.isInteger(timeout) || timeout < 1 || timeout > MAX_DNS_OPTIMISTIC_TIMEOUT_SECONDS
+    )) {
+      err(`乐观缓存过期窗口必须是 1 至 ${MAX_DNS_OPTIMISTIC_TIMEOUT_SECONDS} 秒之间的整数，留空使用默认值`);
+    }
   }
 
   if (!isValidIp(dns.listenAddress.trim())) {

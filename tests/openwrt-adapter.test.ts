@@ -241,6 +241,29 @@ describe("DNS adaptation, LAN leak prevention, and upstream policy preservation"
     ]));
   });
 
+  it("lets address answers win the upstream race before considering negative replies", () => {
+    const settings = validSettings();
+    settings.dns.localUpstreams = [
+      { localType: "tcp", localServer: "119.29.29.29", localPort: 53, localServerName: "", localPath: "" },
+    ];
+    const { config } = generateOpenWrtConfig(blueprintProfile(), settings) as { config: any };
+    const rules = config.dns.rules as Record<string, unknown>[];
+    const first = rules.findIndex((rule) => rule.tag === "local-direct-1");
+    const race = rules.slice(first + 2, first + 4);
+    for (const tag of ["local-direct-1", "local-direct-2"]) {
+      expect(race).toContainEqual(expect.objectContaining({
+        match_response: tag, response_rcode: "NOERROR", ip_accept_any: true, action: "respond", race: true,
+      }));
+    }
+    expect(rules.slice(first + 4, first + 8)).toEqual([
+      { match_response: "local-direct-1", response_rcode: "NOERROR", action: "respond" },
+      { match_response: "local-direct-2", response_rcode: "NOERROR", action: "respond" },
+      { match_response: "local-direct-1", response_rcode: "NXDOMAIN", action: "respond" },
+      { match_response: "local-direct-2", response_rcode: "NXDOMAIN", action: "respond" },
+    ]);
+    expect(rules[first + 8]).toMatchObject({ action: "predefined", rcode: "SERVFAIL" });
+  });
+
   it("adds dns-in inbound and prepends dns-in hijack-dns route rule", () => {
     const dnsIn = config.inbounds.find((i: any) => i.tag === "dns-in");
     expect(dnsIn).toEqual({

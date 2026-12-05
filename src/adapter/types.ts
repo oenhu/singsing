@@ -8,6 +8,11 @@ export type CnSiteRuleset = "geosite-cn" | "geosite-geolocation-cn";
 export type RoutingPortMode = "all" | "common" | "custom";
 export type UdpPortMode = "follow" | "all" | "common" | "custom";
 
+export const MIN_DNS_CACHE_CAPACITY = 1024;
+export const MAX_DNS_CACHE_CAPACITY = 0xffff_ffff;
+// Largest whole number of seconds representable by Go's time.Duration.
+export const MAX_DNS_OPTIMISTIC_TIMEOUT_SECONDS = 9_223_372_036;
+
 /** Standard common ports used when `routing.portMode === "common"`. */
 export const COMMON_ROUTING_PORTS =
   "20,21,22,25,53,80,110,119,123,143,389,443,465,514,563,587,636,853,873,989,990,993,995,1194,1883,3306,3389,5222,5432,5671,5672,5900,6379,6443,6514,8080,8443,8883,9418";
@@ -42,6 +47,14 @@ export interface OpenWrtDnsSettings extends OpenWrtDirectDnsUpstream {
   dnsmasqManage: boolean;
   /** Allow AAAA/HTTPS/SVCB records on proxied domains (default false: IPv4-only proxy DNS). */
   allowProxyIpv6?: boolean;
+  /** Enable sing-box DNS caching (default true). */
+  cacheEnabled?: boolean;
+  /** Native DNS LRU capacity. Zero or omitted uses the sing-box default. */
+  cacheCapacity?: number;
+  /** Serve recently expired DNS responses while sing-box refreshes them in the background. */
+  optimisticCache?: boolean;
+  /** Optimistic window in seconds. Zero or omitted uses the sing-box default. */
+  optimisticTimeoutSeconds?: number;
   /** Non-CN unknown-domain DNS strategy: "remote_verify" (anti-pollution, default) or "race" (upstream parallel). */
   nonCnStrategy?: NonCnDnsStrategy;
 }
@@ -211,6 +224,8 @@ export function defaultOpenWrtSettings(): OpenWrtSettings {
       hijack: true,
       dnsmasqManage: true,
       allowProxyIpv6: false,
+      cacheEnabled: true,
+      optimisticCache: false,
       nonCnStrategy: "remote_verify",
     },
     tun: {

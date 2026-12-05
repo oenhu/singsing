@@ -226,7 +226,7 @@ return view.extend({
 		};
 
 		s = dnsSection('direct', '1. 直连 DNS 设置',
-			'至少添加一台服务器。直连查询会并发发送给列表中的所有服务器，采用最先返回的可用响应。');
+			'至少添加一台服务器。直连查询会并发发送给列表中的所有服务器。A / AAAA 查询优先采用返回地址的响应，各服务器都无地址时再返回否定结果。');
 
 		// LuCI reloads the grid's map after a modal save. Keep other DNS form inputs in their own map.
 		var upstreamMap = new form.Map('singsing');
@@ -327,6 +327,31 @@ return view.extend({
 		o = s.option(form.Flag, 'hijack', '接管局域网客户端外部 53 端口 DNS', '启用 sing-box 原生 TUN dns_mode: hijack 与 53 端口路由接管');
 		o.default = '1';
 		o.rmempty = false;
+
+		s = dnsSection('cache', '4. DNS 缓存', '这些设置控制 sing-box 的直连和远程 DNS 缓存。');
+
+		o = s.option(form.Flag, 'cache_enabled', '启用 DNS 缓存');
+		o.default = '1';
+		o.rmempty = false;
+
+		o = s.option(form.Value, 'cache_capacity', '缓存容量（条）', '留空使用核心默认容量。');
+		o.datatype = 'and(uinteger,range(' + engine.MIN_DNS_CACHE_CAPACITY + ',' + engine.MAX_DNS_CACHE_CAPACITY + '))';
+		o.placeholder = '1024';
+		o.depends('cache_enabled', '1');
+		o.retain = true;
+
+		o = s.option(form.Flag, 'optimistic_cache', '启用乐观缓存', '在允许的时间内先返回刚过期的记录，再后台刷新。');
+		o.default = '0';
+		o.rmempty = false;
+		o.depends('cache_enabled', '1');
+		o.retain = true;
+
+		o = s.option(form.Value, 'optimistic_timeout_seconds', '过期记录可用时长（秒）',
+			'从记录过期时开始计时。留空使用核心默认的 3 天，填 3600 表示 1 小时。');
+		o.datatype = 'and(uinteger,range(1,' + engine.MAX_DNS_OPTIMISTIC_TIMEOUT_SECONDS + '))';
+		o.placeholder = '259200';
+		o.depends({ cache_enabled: '1', optimistic_cache: '1' });
+		o.retain = true;
 
 		// ---------------------------------------------------------------
 		// 3. 透明代理（TUN + Auto Redirect）

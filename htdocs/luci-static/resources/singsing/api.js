@@ -151,7 +151,7 @@ var callClashApi = rpc.declare({
 	expect: {}
 });
 
-var ENGINE_BUNDLE_REV = '42ef1a3f4d20';
+var ENGINE_BUNDLE_REV = 'c7c76926f2a0';
 var enginePromise = null;
 
 function loadEngine() {
@@ -191,7 +191,7 @@ function readOpenWrtSettings(lanIps) {
 		var bool = function(sec, opt, def) {
 			return get(sec, opt, def ? '1' : '0') === '1';
 		};
-		var portNum = function(sec, opt, def) {
+		var uint = function(sec, opt, def) {
 			var value = String(get(sec, opt, def));
 			return /^\d+$/.test(value) ? Number(value) : NaN;
 		};
@@ -207,7 +207,7 @@ function readOpenWrtSettings(lanIps) {
 			return {
 				localType: type,
 				localServer: get(sec, 'local_server', ''),
-				localPort: portNum(sec, 'local_port', engine.defaultPortForDnsType(type)),
+				localPort: uint(sec, 'local_port', engine.defaultPortForDnsType(type)),
 				localServerName: get(sec, 'local_server_name', ''),
 				localPath: get(sec, 'local_path', '/dns-query'),
 				localBootstrap: get(sec, 'local_bootstrap', '')
@@ -227,10 +227,14 @@ function readOpenWrtSettings(lanIps) {
 				}),
 				localBackupServer: get('dns', 'local_backup_server', ''),
 				listenAddress: get('dns', 'listen_address', '127.0.0.1'),
-				listenPort: portNum('dns', 'listen_port', 5335),
+				listenPort: uint('dns', 'listen_port', 5335),
 				hijack: bool('dns', 'hijack', true),
 				dnsmasqManage: bool('dns', 'dnsmasq_manage', true),
 				allowProxyIpv6: bool('dns', 'allow_proxy_ipv6', false),
+				cacheEnabled: bool('dns', 'cache_enabled', true),
+				cacheCapacity: uint('dns', 'cache_capacity', 0),
+				optimisticCache: bool('dns', 'optimistic_cache', false),
+				optimisticTimeoutSeconds: uint('dns', 'optimistic_timeout_seconds', 0),
 				nonCnStrategy: get('dns', 'non_cn_strategy', 'remote_verify')
 			}),
 			tun: {
@@ -253,7 +257,7 @@ function readOpenWrtSettings(lanIps) {
 			mixed: {
 				enabled: bool('mixed', 'enabled', false),
 				listenAddress: get('mixed', 'listen_address', '::'),
-				listenPort: portNum('mixed', 'listen_port', 5330)
+				listenPort: uint('mixed', 'listen_port', 5330)
 			},
 			routing: {
 				bypassCn: bool('routing', 'bypass_cn', true),

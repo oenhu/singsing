@@ -1093,7 +1093,7 @@ describe("LuCI OpenWrt gateway settings round trip (P0/P1/P2)", () => {
     expect(cfg2.experimental.clash_api.external_controller).toBeUndefined();
   });
 
-  it("renders all three DNS groups expanded without tabs and keeps ENGINE_BUNDLE_REV synced", async () => {
+  it("renders the DNS groups expanded without tabs and keeps ENGINE_BUNDLE_REV synced", async () => {
     const fs = await import("node:fs");
     const crypto = await import("node:crypto");
     const settingsSrc = fs.readFileSync("htdocs/luci-static/resources/view/singsing/settings.js", "utf8");
@@ -1103,7 +1103,7 @@ describe("LuCI OpenWrt gateway settings round trip (P0/P1/P2)", () => {
     const h = luci(profile());
     const v = await h.view("settings");
     expect(v.form!.titles.filter((title) => /^\d\. /.test(title))).toEqual([
-      "1. 直连 DNS 设置", "2. 远程 DNS 设置", "3. 本地 DNS 接管",
+      "1. 直连 DNS 设置", "2. 远程 DNS 设置", "3. 本地 DNS 接管", "4. DNS 缓存",
     ]);
 
     const apiSrc = fs.readFileSync("htdocs/luci-static/resources/singsing/api.js", "utf8");
@@ -1111,6 +1111,56 @@ describe("LuCI OpenWrt gateway settings round trip (P0/P1/P2)", () => {
     const expectedRev = crypto.createHash("sha256").update(bundleBytes).digest("hex").slice(0, 12);
     expect(apiSrc).toContain(`var ENGINE_BUNDLE_REV = '${expectedRev}';`);
     expect(apiSrc).toContain("rev=' + encodeURIComponent(ENGINE_BUNDLE_REV)");
+  });
+
+  it("saves DNS cache settings and suppresses optimistic caching when the DNS cache is off", async () => {
+    const h = luci(profile());
+    const legacy = await h.api.buildCurrentConfig();
+    expect(legacy.result.config.dns).not.toHaveProperty("disable_cache");
+    expect(legacy.result.config.dns).not.toHaveProperty("optimistic");
+    expect(legacy.result.config.dns).not.toHaveProperty("cache_capacity");
+
+    const initial = await h.view("settings");
+    expect(initial.form!.value("dns.cache_enabled")).toBe("1");
+    expect(initial.form!.value("dns.optimistic_cache")).toBe("0");
+    initial.form!.edit("dns.cache_capacity", "4096");
+    initial.form!.edit("dns.optimistic_cache", "1");
+    initial.form!.edit("dns.optimistic_timeout_seconds", "3600");
+    await initial.view.handleSaveApply();
+    expect(applied(h).config.dns).toMatchObject({
+      cache_capacity: 4096,
+      optimistic: { enabled: true, timeout: "3600s" },
+    });
+
+    const reopened = await h.view("settings");
+    expect(reopened.form!.value("dns.cache_capacity")).toBe("4096");
+    expect(reopened.form!.value("dns.optimistic_cache")).toBe("1");
+    expect(reopened.form!.value("dns.optimistic_timeout_seconds")).toBe("3600");
+    reopened.form!.edit("dns.cache_enabled", "0");
+    await reopened.view.handleSaveApply();
+    expect(applied(h).config.dns).toHaveProperty("disable_cache", true);
+    expect(applied(h).config.dns).not.toHaveProperty("cache_capacity");
+    expect(applied(h).config.dns).not.toHaveProperty("optimistic");
+  });
+
+  it("uses the native optimistic cache window when no duration is set", async () => {
+    const h = luci(profile(), { dns: { optimistic_cache: "1" } });
+    const { result } = await h.api.buildCurrentConfig();
+    expect(result.config.dns).toHaveProperty("optimistic", true);
+  });
+
+  it.each([
+    ["cache_capacity", "1023", "DNS 缓存容量"],
+    ["cache_capacity", "4294967296", "DNS 缓存容量"],
+    ["optimistic_timeout_seconds", "-1", "乐观缓存过期窗口"],
+    ["optimistic_timeout_seconds", "9223372037", "乐观缓存过期窗口"],
+  ])("rejects invalid DNS cache setting %s=%s", async (field, value, message) => {
+    const h = luci(profile(), { dns: { optimistic_cache: "1", [field]: value } });
+    const { result } = await h.api.buildCurrentConfig();
+    expect(result.issues).toContainEqual(expect.objectContaining({
+      level: "error",
+      detail: expect.stringContaining(message),
+    }));
   });
 
   it("reads UCI upstream rows with independent protocols and keeps them after saving the DNS form", async () => {
