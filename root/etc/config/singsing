@@ -21,6 +21,7 @@ config dns 'dns'
 	option allow_proxy_ipv6 '0'
 	option cache_enabled '1'
 	option optimistic_cache '0'
+	option cache_store '0'
 	option non_cn_strategy 'remote_verify'
 
 config tun 'tun'

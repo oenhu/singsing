@@ -151,7 +151,7 @@ var callClashApi = rpc.declare({
 	expect: {}
 });
 
-var ENGINE_BUNDLE_REV = 'c7c76926f2a0';
+var ENGINE_BUNDLE_REV = '4b1be4de49ae';
 var enginePromise = null;
 
 function loadEngine() {
@@ -235,6 +235,7 @@ function readOpenWrtSettings(lanIps) {
 				cacheCapacity: uint('dns', 'cache_capacity', 0),
 				optimisticCache: bool('dns', 'optimistic_cache', false),
 				optimisticTimeoutSeconds: uint('dns', 'optimistic_timeout_seconds', 0),
+				cacheStore: bool('dns', 'cache_store', false),
 				nonCnStrategy: get('dns', 'non_cn_strategy', 'remote_verify')
 			}),
 			tun: {

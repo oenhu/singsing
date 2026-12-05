@@ -1119,28 +1119,37 @@ describe("LuCI OpenWrt gateway settings round trip (P0/P1/P2)", () => {
     expect(legacy.result.config.dns).not.toHaveProperty("disable_cache");
     expect(legacy.result.config.dns).not.toHaveProperty("optimistic");
     expect(legacy.result.config.dns).not.toHaveProperty("cache_capacity");
+    expect((legacy.result.config.experimental as { cache_file?: Record<string, unknown> }).cache_file).not.toHaveProperty("store_dns");
 
     const initial = await h.view("settings");
     expect(initial.form!.value("dns.cache_enabled")).toBe("1");
     expect(initial.form!.value("dns.optimistic_cache")).toBe("0");
+    expect(initial.form!.value("dns.cache_store")).toBe("0");
     initial.form!.edit("dns.cache_capacity", "4096");
     initial.form!.edit("dns.optimistic_cache", "1");
     initial.form!.edit("dns.optimistic_timeout_seconds", "3600");
+    initial.form!.edit("dns.cache_store", "1");
     await initial.view.handleSaveApply();
     expect(applied(h).config.dns).toMatchObject({
       cache_capacity: 4096,
       optimistic: { enabled: true, timeout: "3600s" },
+    });
+    expect(applied(h).config.experimental.cache_file).toMatchObject({
+      enabled: true,
+      store_dns: true,
     });
 
     const reopened = await h.view("settings");
     expect(reopened.form!.value("dns.cache_capacity")).toBe("4096");
     expect(reopened.form!.value("dns.optimistic_cache")).toBe("1");
     expect(reopened.form!.value("dns.optimistic_timeout_seconds")).toBe("3600");
+    expect(reopened.form!.value("dns.cache_store")).toBe("1");
     reopened.form!.edit("dns.cache_enabled", "0");
     await reopened.view.handleSaveApply();
     expect(applied(h).config.dns).toHaveProperty("disable_cache", true);
     expect(applied(h).config.dns).not.toHaveProperty("cache_capacity");
     expect(applied(h).config.dns).not.toHaveProperty("optimistic");
+    expect(applied(h).config.experimental.cache_file).not.toHaveProperty("store_dns");
   });
 
   it("uses the native optimistic cache window when no duration is set", async () => {

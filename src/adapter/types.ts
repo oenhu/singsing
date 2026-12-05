@@ -55,6 +55,8 @@ export interface OpenWrtDnsSettings extends OpenWrtDirectDnsUpstream {
   optimisticCache?: boolean;
   /** Optimistic window in seconds. Zero or omitted uses the sing-box default. */
   optimisticTimeoutSeconds?: number;
+  /** Persist DNS and optimistic cache entries into cache_file (`experimental.cache_file.store_dns`, default false). */
+  cacheStore?: boolean;
   /** Non-CN unknown-domain DNS strategy: "remote_verify" (anti-pollution, default) or "race" (upstream parallel). */
   nonCnStrategy?: NonCnDnsStrategy;
 }
@@ -226,6 +228,7 @@ export function defaultOpenWrtSettings(): OpenWrtSettings {
       allowProxyIpv6: false,
       cacheEnabled: true,
       optimisticCache: false,
+      cacheStore: false,
       nonCnStrategy: "remote_verify",
     },
     tun: {

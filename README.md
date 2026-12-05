@@ -8,7 +8,7 @@
 - **直连 DNS**。在 LuCI 的直连 DNS 列表至少添加一台服务器。每台可独立选择 UDP、TCP、DoT 或 DoH。sing-box 并发查询列表。A / AAAA 查询优先采用首个含地址的成功响应。没有地址时优先返回 `NOERROR` 空响应，再考虑 `NXDOMAIN`，全部失败时返回 `SERVFAIL`。旧配置的主、备地址在设置页中合入列表。sing-box 的节点地址解析绑定到列表首项。直连地址与引导 IP 会校验回环和路由器自身地址。局域网域名（如 `.lan` 和 `.home.arpa`）到达 sing-box 后优先返回 NXDOMAIN。
 - **Non-CN DNS**。默认使用 `geosite-cn` 匹配国内域名并查询直连列表，`gfwlist` 命中走远程 DNS。自动规则同时命中时优先使用 `gfwlist`。未知域名可选择远端校验或并行竞速。
 - **内存盘缓存与 DNS 转发**：
-  - 「DNS 缓存」可以设置 sing-box 的缓存开关和容量，也可以启用乐观缓存并限制过期记录的可用时长。普通缓存默认开启，乐观缓存默认关闭。
+  - 「DNS 缓存」可以设置 sing-box 的缓存开关、容量与重启后保留（`store_dns`），也可以启用乐观缓存并限制过期记录的可用时长。普通缓存默认开启，乐观缓存与持久化默认关闭。
   - `cache.db` 及动态运行文件默认放在 `/tmp/singsing/`（RAM tmpfs），运行缓存默认无需写入闪存。
   - `dnsmasq` 采用 `/tmp/dnsmasq.d/dnsmasq-singsing.conf` 内存盘 Drop-in 接管，**不修改 `/etc/config/dhcp`**，停服时清除该转发片段。
 - **规则集本地化管理**：所有分流模式引用的规则集（`gfwlist` / `geosite-geolocation-cn` / `geoip-cn` / 自定义路由规则集）直接展示，支持自定义在线 URL、加速前缀、首次启动缺失自动下载、手动更新及**离线上传 `.srs`/`.json`**，sing-box 直接从本地目录读取。
@@ -22,7 +22,7 @@
 
 ### 环境与安装包
 
-从 [v0.1.8 Release](https://github.com/oenhu/singsing/releases/tag/v0.1.8) 下载与固件对应的安装包和 `SHA256SUMS`。下表记录历史版本 `0.1.3-r3` 的验证结果。
+从 [v0.1.9 Release](https://github.com/oenhu/singsing/releases/tag/v0.1.9) 下载与固件对应的安装包和 `SHA256SUMS`。下表记录历史版本 `0.1.3-r3` 的验证结果。
 
 > [!IMPORTANT]
 > GitHub 原始发布包 `v0.1.3`（`0.1.3-r1`，基线 `a5ddb08`）在两套官方 OpenWrt VM 复测中复现 4 项问题（无参 `check_local_dns` 误判、24.10 `.ipk` 属主污染、首次开启规则集定时更新未启动 `crond`、卸载后 `luci.singsing` 残留），已在 `0.1.3-r2` 与 `0.1.3-r3` 中全部修复；`0.1.3-r3` 进一步尊重系统 `cron` 开关、通过 OpenWrt 原生 `network_find_wan`/`hotplug.d` 适配任意逻辑 WAN 名称及 `ifupdate` 地址/前缀变更，并修复 Tailscale Exit Node 通告子网 OR 放行规则。
@@ -37,10 +37,10 @@
 
 ```sh
 # OpenWrt 24.10
-opkg install ./luci-app-singsing_0.1.8-r1_all.ipk
+opkg install ./luci-app-singsing_0.1.9-r1_all.ipk
 
 # OpenWrt 25.12
-apk add --allow-untrusted ./luci-app-singsing-0.1.8-r1.apk
+apk add --allow-untrusted ./luci-app-singsing-0.1.9-r1.apk
 ```
 
 依赖包来自设备固件对应的软件源。安装后进入 **服务 → Sing-Box**，填写直连上游 DNS IP，保存节点及分流。可在运行概览先点击「生成配置」完成离线校验与写入，再通过「启用服务」开关或「启动」按钮一键拉起服务。成功后在运行概览确认 TUN 状态，在运行日志确认 DNS 转发。

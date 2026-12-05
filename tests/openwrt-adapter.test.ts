@@ -376,6 +376,29 @@ describe("TUN, localized rule-sets, and flash-friendly paths", () => {
     expect(config.endpoints[0].state_directory).toBe("/etc/sing-box/tailscale/tailscale");
   });
 
+  it("emits experimental.cache_file.store_dns only when cacheStore and cacheEnabled are both enabled", () => {
+    const enabledCfg = generateOpenWrtConfig(
+      blueprintProfile(),
+      validSettings({ dns: { ...defaultOpenWrtSettings().dns, localServer: "223.5.5.5", cacheEnabled: true, optimisticCache: true, cacheStore: true } }),
+    ).config as any;
+    expect(validateSchema(enabledCfg), JSON.stringify(validateSchema.errors)).toBe(true);
+    expect(enabledCfg.experimental.cache_file).toEqual({
+      enabled: true,
+      path: "/tmp/singsing/cache.db",
+      store_dns: true,
+    });
+
+    const disabledCfg = generateOpenWrtConfig(
+      blueprintProfile(),
+      validSettings({ dns: { ...defaultOpenWrtSettings().dns, localServer: "223.5.5.5", cacheEnabled: false, optimisticCache: true, cacheStore: true } }),
+    ).config as any;
+    expect(validateSchema(disabledCfg), JSON.stringify(validateSchema.errors)).toBe(true);
+    expect(disabledCfg.experimental.cache_file).toEqual({
+      enabled: true,
+      path: "/tmp/singsing/cache.db",
+    });
+  });
+
   it("validates full Tailscale Headscale graphical configuration against sing-box 1.14.3 schema", () => {
     const p = blueprintProfile();
     p.settings.tailnets = [

@@ -328,29 +328,37 @@ return view.extend({
 		o.default = '1';
 		o.rmempty = false;
 
-		s = dnsSection('cache', '4. DNS 缓存', '这些设置控制 sing-box 的直连和远程 DNS 缓存。');
+		s = dnsSection('cache', '4. DNS 缓存',
+			'控制 sing-box 自己的 DNS 缓存，减少重复查询、加快打开网页。提示：OpenWrt「网络 → DHCP/DNS」默认也会缓存 DNS，如果想完全交给这里管理，可去系统 DHCP/DNS 里把缓存大小设为 0。');
 
-		o = s.option(form.Flag, 'cache_enabled', '启用 DNS 缓存');
+		o = s.option(form.Flag, 'cache_enabled', '启用 DNS 缓存', '记住最近的域名解析结果，再次访问更快（推荐开启）。');
 		o.default = '1';
 		o.rmempty = false;
 
-		o = s.option(form.Value, 'cache_capacity', '缓存容量（条）', '留空使用核心默认容量。');
+		o = s.option(form.Value, 'cache_capacity', '缓存容量（条）', '最多保存多少条解析记录，留空默认 1024 条。');
 		o.datatype = 'and(uinteger,range(' + engine.MIN_DNS_CACHE_CAPACITY + ',' + engine.MAX_DNS_CACHE_CAPACITY + '))';
 		o.placeholder = '1024';
 		o.depends('cache_enabled', '1');
 		o.retain = true;
 
-		o = s.option(form.Flag, 'optimistic_cache', '启用乐观缓存', '在允许的时间内先返回刚过期的记录，再后台刷新。');
+		o = s.option(form.Flag, 'optimistic_cache', '启用乐观缓存', '缓存刚过期时先立刻返回旧地址，同时后台悄悄更新，减少网页打开卡顿。');
 		o.default = '0';
 		o.rmempty = false;
 		o.depends('cache_enabled', '1');
 		o.retain = true;
 
 		o = s.option(form.Value, 'optimistic_timeout_seconds', '过期记录可用时长（秒）',
-			'从记录过期时开始计时。留空使用核心默认的 3 天，填 3600 表示 1 小时。');
+			'记录过期后多久内还能先用旧结果。留空默认 3 天（259200 秒），填 3600 表示 1 小时。');
 		o.datatype = 'and(uinteger,range(1,' + engine.MAX_DNS_OPTIMISTIC_TIMEOUT_SECONDS + '))';
 		o.placeholder = '259200';
 		o.depends({ cache_enabled: '1', optimistic_cache: '1' });
+		o.retain = true;
+
+		o = s.option(form.Flag, 'cache_store', '重启后保留 DNS 缓存',
+			'把缓存存到缓存文件里，服务重载或宽带重拨后不用重新查询。默认存在内存盘 /tmp，不伤路由器闪存。');
+		o.default = '0';
+		o.rmempty = false;
+		o.depends('cache_enabled', '1');
 		o.retain = true;
 
 		// ---------------------------------------------------------------

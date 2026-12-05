@@ -106,6 +106,7 @@ describe.skipIf(process.env.SINGSING_VERIFY_CORE !== "1")("sing-box 1.14.4 binar
       settings.dns.cacheCapacity = 4096;
       settings.dns.optimisticCache = true;
       settings.dns.optimisticTimeoutSeconds = 3600;
+      settings.dns.cacheStore = true;
       settings.paths.cacheFile = join(f.dir, "cache.db");
       settings.paths.ruleSetDir = f.dir;
       const { config, issues, ruleSets } = generateOpenWrtConfig(profile, settings);

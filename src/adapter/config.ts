@@ -32,6 +32,11 @@ function adaptPathsAndRuntime(config: Json, settings: OpenWrtSettings): void {
   const cacheFile = (experimental.cache_file as Json) ?? { enabled: true };
   cacheFile.enabled = true;
   cacheFile.path = settings.paths.cacheFile.trim();
+  if (settings.dns.cacheEnabled !== false && settings.dns.cacheStore === true) {
+    cacheFile.store_dns = true;
+  } else {
+    delete cacheFile.store_dns;
+  }
   experimental.cache_file = cacheFile;
   config.experimental = experimental;
 
